@@ -542,14 +542,14 @@ public class ConfigBindingTests : IDisposable
     private sealed class RecordingClient : IGCPCASClient
     {
         public int EnableCalls, DisableCalls, ValidateCalls;
-        public Task ValidateConnection() { ValidateCalls++; return Task.CompletedTask; }
+        public Task ValidateConnection(CancellationToken cancelToken) { ValidateCalls++; return Task.CompletedTask; }
         public Task Enable() { EnableCalls++; return Task.CompletedTask; }
         public Task Disable() { DisableCalls++; return Task.CompletedTask; }
         public bool IsEnabled() => true;
-        public List<string> GetTemplates() => new();
-        public Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId) => throw new NotSupportedException();
+        public Task<List<string>> GetTemplates(CancellationToken cancelToken) => Task.FromResult(new List<string>());
+        public Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId, CancellationToken cancelToken) => throw new NotSupportedException();
         public Task<int> DownloadAllIssuedCertificates(BlockingCollection<AnyCAPluginCertificate> certificatesBuffer, CancellationToken cancelToken, DateTime? issuedAfter = null) => throw new NotSupportedException();
         public Task<EnrollmentResult> Enroll(ICreateCertificateRequestBuilder certificateRequestBuilder, CancellationToken cancelToken) => throw new NotSupportedException();
-        public Task RevokeCertificate(string certificateId, RevocationReason reason) => throw new NotSupportedException();
+        public Task RevokeCertificate(string certificateId, RevocationReason reason, CancellationToken cancelToken) => throw new NotSupportedException();
     }
 }

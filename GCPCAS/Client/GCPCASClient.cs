@@ -24,9 +24,11 @@ using Google.Api.Gax;
 using Google.Api.Gax.Grpc;
 using Google.Api.Gax.ResourceNames;
 using Google.Cloud.Security.PrivateCA.V1;
+using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Keyfactor.AnyGateway.Extensions;
+using Keyfactor.CAPlugin.Toolkit.Config;
 using Keyfactor.Logging;
 using Keyfactor.PKI.Enums.EJBCA;
 using Microsoft.Extensions.Logging;
@@ -159,17 +161,20 @@ public class GCPCASClient : IGCPCASClient
     /// Returns nothing if the connection is successful.
     /// </returns>
     /// <exception cref="Exception">Thrown if the GCP Application Default Credentials are not properly configured, if the GCP CAS CA Pool/CA is not found/is not compatible, or if the <see cref="GCPCASClient"/> was not enabled via the <see cref="Enable"/> method.</exception>
-    public async Task ValidateConnection()
+    public async Task ValidateConnection(CancellationToken cancelToken)
     {
         _logger.MethodEntry();
         EnsureClientIsEnabled();
+
+        // Only the token is set: retry and timeout stay the SDK defaults (CallSettings merge leaves them alone).
+        CallSettings settings = CallSettings.FromCancellationToken(cancelToken);
 
         if (string.IsNullOrEmpty(_caId))
         {
             _logger.LogTrace($"Validating CA Pool {_caPool} since no specific CA ID was provided");
 
             CaPoolName poolName = new CaPoolName(_projectId, _locationId, _caPool);
-            CaPool pool = await _client.GetCaPoolAsync(poolName);
+            CaPool pool = await _client.GetCaPoolAsync(poolName, settings);
 
             if (pool.Tier != CaPool.Types.Tier.Enterprise)
             {
@@ -185,7 +190,7 @@ public class GCPCASClient : IGCPCASClient
 
         _logger.LogTrace($"Searching for CA called {_caId} in CA Pool {_caPool}");
         CertificateAuthorityName caName = new CertificateAuthorityName(_projectId, _locationId, _caPool, _caId);
-        CertificateAuthority ca = await _client.GetCertificateAuthorityAsync(caName);
+        CertificateAuthority ca = await _client.GetCertificateAuthorityAsync(caName, settings);
 
         _logger.LogDebug($"Found CA {ca.CertificateAuthorityName.CertificateAuthorityId} in CA Pool {ca.CertificateAuthorityName.CaPoolId}");
 
@@ -346,7 +351,7 @@ public class GCPCASClient : IGCPCASClient
     /// <returns>
     /// Returns a <see cref="Task"/> and task result as a <see cref="AnyCAPluginCertificate"/> containing the downloaded certificate.
     /// </returns>
-    public async Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId)
+    public async Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId, CancellationToken cancelToken)
     {
         _logger.MethodEntry();
         EnsureClientIsEnabled();
@@ -359,7 +364,7 @@ public class GCPCASClient : IGCPCASClient
             Name = new CertificateName(_projectId, _locationId, _caPool, certificateId).ToString()
         };
 
-        Certificate certificate = await _client.GetCertificateAsync(request);
+        Certificate certificate = await _client.GetCertificateAsync(request, CallSettings.FromCancellationToken(cancelToken));
         _logger.LogTrace("GetCertificateAsync succeeded");
         _logger.MethodExit();
         return AnyCAPluginCertificateFromGCPCertificate(certificate);
@@ -531,16 +536,17 @@ public class GCPCASClient : IGCPCASClient
 
             CreateCertificateRequest request = createCertificateRequestBuilder.Build(_locationId, _projectId, _caPool, _caId);
 
-            if (request != null)
+            if (request != null && _logger.IsEnabled(LogLevel.Trace))
             {
-                _logger.LogTrace($"Request Json {JsonConvert.SerializeObject(request)}");
+                _logger.LogTrace($"Request Json {RequestJsonForLog(request)}");
             }
 
-            Certificate certificate = await _client.CreateCertificateAsync(request, cancelToken);
+            // Token only; retry and timeout stay the SDK defaults for CreateCertificate (see baseline 9.2).
+            Certificate certificate = await _client.CreateCertificateAsync(request, CallSettings.FromCancellationToken(cancelToken));
 
-            if (certificate != null)
+            if (certificate != null && _logger.IsEnabled(LogLevel.Trace))
             {
-                _logger.LogTrace($"Response Json {JsonConvert.SerializeObject(certificate)}");
+                _logger.LogTrace($"Response Json {CertificateJsonForLog(certificate)}");
             }
             _logger.MethodExit();
             return new EnrollmentResult
@@ -590,7 +596,7 @@ public class GCPCASClient : IGCPCASClient
     /// The <see cref="RevocationReason"/> to revoke the certificate.
     /// </param>
     /// <returns></returns>
-    public Task RevokeCertificate(string certificateId, RevocationReason reason)
+    public Task RevokeCertificate(string certificateId, RevocationReason reason, CancellationToken cancelToken)
     {
         _logger.MethodEntry();
         EnsureClientIsEnabled();
@@ -604,7 +610,42 @@ public class GCPCASClient : IGCPCASClient
             Reason = reason,
         };
         _logger.MethodExit();
-        return _client.RevokeCertificateAsync(request);
+        // Token only; retry and timeout stay the SDK defaults for RevokeCertificate (see baseline 9.2).
+        return _client.RevokeCertificateAsync(request, CallSettings.FromCancellationToken(cancelToken));
+    }
+
+    /// <summary>
+    /// The request as JSON for a Trace line, with the CSR text (carried in <c>certificate.config.public_key.key</c>)
+    /// replaced by the toolkit's fingerprint stand-in. The request itself is not changed.
+    /// </summary>
+    private static string RequestJsonForLog(CreateCertificateRequest request)
+    {
+        CreateCertificateRequest copy = request.Clone();
+        Google.Cloud.Security.PrivateCA.V1.PublicKey publicKey = copy.Certificate?.Config?.PublicKey;
+        string csrText = publicKey?.Key?.ToStringUtf8() ?? "";
+        if (publicKey != null)
+        {
+            publicKey.Key = ByteString.Empty;
+        }
+        return $"{JsonConvert.SerializeObject(copy)} publicKey.key(csr)={Redactor.Csr(csrText)}";
+    }
+
+    /// <summary>
+    /// The certificate as JSON for a Trace line. The PEM certificate is public and stays; any echoed CSR
+    /// (<c>pem_csr</c>, <c>config.public_key.key</c>) is replaced by the toolkit's fingerprint stand-in.
+    /// </summary>
+    private static string CertificateJsonForLog(Certificate certificate)
+    {
+        Certificate copy = certificate.Clone();
+        string csrText = copy.PemCsr ?? "";
+        copy.PemCsr = "";
+        Google.Cloud.Security.PrivateCA.V1.PublicKey publicKey = copy.Config?.PublicKey;
+        string keyText = publicKey?.Key?.ToStringUtf8() ?? "";
+        if (publicKey != null)
+        {
+            publicKey.Key = ByteString.Empty;
+        }
+        return $"{JsonConvert.SerializeObject(copy)} pem_csr={Redactor.Csr(csrText)} publicKey.key={Redactor.Csr(keyText)}";
     }
 
     /// <summary>
@@ -613,7 +654,7 @@ public class GCPCASClient : IGCPCASClient
     /// <returns>
     /// A <see cref="List{T}"/> of <see cref="string"/> containing the available <see cref="Google.Cloud.Security.PrivateCA.V1.CertificateTemplateName"/>s.
     /// </returns>
-    public List<string> GetTemplates()
+    public async Task<List<string>> GetTemplates(CancellationToken cancelToken)
     {
         _logger.MethodEntry();
         EnsureClientIsEnabled();
@@ -622,13 +663,19 @@ public class GCPCASClient : IGCPCASClient
         LocationName location = new LocationName(_projectId, _locationId);
         List<string> templateStrings = new List<string>();
 
-        PagedEnumerable<ListCertificateTemplatesResponse, CertificateTemplate> templates = _client.ListCertificateTemplates(location);
+        // Same request the blocking ListCertificateTemplates(location) built: parent only, no page token, no page size.
+        ListCertificateTemplatesRequest request = new ListCertificateTemplatesRequest
+        {
+            ParentAsLocationName = location,
+        };
+        PagedAsyncEnumerable<ListCertificateTemplatesResponse, CertificateTemplate> templates =
+            _client.ListCertificateTemplatesAsync(request, CallSettings.FromCancellationToken(cancelToken));
 
         int pageNumber = 0;
-        // By iterating over templates or templates.AsRawResponses(), 
+        // By iterating over templates.AsRawResponses(),
         // API requests are made transparently, propagating the page token from one response to the next request
         // until all pages are fetched.
-        foreach (ListCertificateTemplatesResponse response in templates.AsRawResponses())
+        await foreach (ListCertificateTemplatesResponse response in templates.AsRawResponses())
         {
             foreach (CertificateTemplate template in response.CertificateTemplates)
             {

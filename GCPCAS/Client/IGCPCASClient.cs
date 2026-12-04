@@ -33,8 +33,11 @@ public interface IGCPCASClient
     /// Pings the CA to ensure it is reachable using the underlying authentication and connection information.
     /// Always returns if the CA is reachable or if the client is not enabled by the <see cref="Enable"/> method.
     /// </summary>
+    /// <param name="cancelToken">
+    /// The <see cref="CancellationToken"/> passed to the Google SDK call.
+    /// </param>
     /// <returns></returns>
-    Task ValidateConnection();
+    Task ValidateConnection(CancellationToken cancelToken);
     /// <summary>
     /// Enables the client to perform operations against the CA.
     /// </summary>
@@ -59,20 +62,26 @@ public interface IGCPCASClient
     /// <summary>
     /// Retrieves the templates available in a GCP CAS project/region. 
     /// </summary>
+    /// <param name="cancelToken">
+    /// The <see cref="CancellationToken"/> passed to the Google SDK call (every page is fetched with it).
+    /// </param>
     /// <returns>
-    /// A <see cref="List{T}"/> of <see cref="string"/> containing the available <see cref="Google.Cloud.Security.PrivateCA.V1.CertificateTemplateName"/>s.
+    /// A <see cref="Task"/> whose result is a <see cref="List{T}"/> of <see cref="string"/> containing the available <see cref="Google.Cloud.Security.PrivateCA.V1.CertificateTemplateName"/>s, with the "no template" entry last.
     /// </returns>
-    List<string> GetTemplates();
+    Task<List<string>> GetTemplates(CancellationToken cancelToken);
     /// <summary>
     /// Downloads a certificate with the specified <paramref name="certificateId"/> in PEM format and stores it in a <see cref="AnyCAPluginCertificate"/>.
     /// </summary>
     /// <param name="certificateId">
     /// The Certificate ID of the certificate to download.
     /// </param>
+    /// <param name="cancelToken">
+    /// The <see cref="CancellationToken"/> passed to the Google SDK call.
+    /// </param>
     /// <returns>
     /// Returns a <see cref="Task"/> and task result as a <see cref="AnyCAPluginCertificate"/> containing the downloaded certificate.
     /// </returns>
-    Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId);
+    Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId, CancellationToken cancelToken);
     /// <summary>
     /// Downloads all certificates issued by the CA and stores them in a <see cref="BlockingCollection{T}"/>.
     /// </summary>
@@ -108,6 +117,9 @@ public interface IGCPCASClient
     /// <param name="reason">
     /// The <see cref="RevocationReason"/> to revoke the certificate.
     /// </param>
+    /// <param name="cancelToken">
+    /// The <see cref="CancellationToken"/> passed to the Google SDK call.
+    /// </param>
     /// <returns></returns>
-    Task RevokeCertificate(string certificateId, RevocationReason reason);
+    Task RevokeCertificate(string certificateId, RevocationReason reason, CancellationToken cancelToken);
 }

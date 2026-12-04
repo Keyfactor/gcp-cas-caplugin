@@ -77,7 +77,10 @@ public class GCPCASCAPlugin : IAnyCAPlugin
     {
         _logger.MethodEntry();
         _logger.MethodExit();
-        return Client.GetTemplates();
+        // IAnyCAPlugin 3.0.0 declares GetProductIds as synchronous and gives no CancellationToken, so this one wait stays
+        // at the plugin boundary (baseline 9.5); the toolkit base class replaces it in stage M5. GetAwaiter().GetResult()
+        // rather than .Result so a failure surfaces as the RpcException it always was, not wrapped in AggregateException.
+        return Client.GetTemplates(CancellationToken.None).GetAwaiter().GetResult();
     }
 
     public async Task Ping()
@@ -90,7 +93,8 @@ public class GCPCASCAPlugin : IAnyCAPlugin
             return;
         }
         _logger.LogDebug("Pinging GCP CAS to validate connection");
-        await Client.ValidateConnection();
+        // IAnyCAPlugin gives Ping no token; the toolkit base class supplies one in stage M5.
+        await Client.ValidateConnection(CancellationToken.None);
         _logger.MethodExit();
     }
 
@@ -167,7 +171,8 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         AnyCAPluginCertificate result = null;
         await flow.StepAsync("DownloadCertificate", async () =>
         {
-            result = await Client.DownloadCertificate(caRequestID);
+            // IAnyCAPlugin gives GetSingleRecord no token; the toolkit base class supplies one in stage M5.
+            result = await Client.DownloadCertificate(caRequestID, CancellationToken.None);
         }, $"caRequestID={caRequestID ?? "(null)"}");
         _logger.MethodExit();
         return result;
@@ -192,6 +197,7 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         EnrollmentResult result = null;
         await flow.StepAsync("Enroll", async () =>
         {
+            // IAnyCAPlugin gives Enroll no token (baseline D5); the toolkit base class supplies one in stage M5.
             result = await Client.Enroll(ccrBuilder, CancellationToken.None);
         }, $"status after enroll");
         _logger.MethodExit();
@@ -205,7 +211,8 @@ public class GCPCASCAPlugin : IAnyCAPlugin
 
         // Google.Cloud.Security.PrivateCA.V1.RevocationReason has the same mapping as 
         // Keyfactor.PKI.Enums.EJBCA.EndEntityStatus
-        await Client.RevokeCertificate(caRequestID, (RevocationReason)revocationReason);
+        // IAnyCAPlugin gives Revoke no token; the toolkit base class supplies one in stage M5.
+        await Client.RevokeCertificate(caRequestID, (RevocationReason)revocationReason, CancellationToken.None);
         _logger.MethodExit();
         return (int)EndEntityStatus.REVOKED;
     }
