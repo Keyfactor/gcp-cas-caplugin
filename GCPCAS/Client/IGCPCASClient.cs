@@ -96,6 +96,16 @@ public interface IGCPCASClient
     /// </returns>
     Task<int> DownloadAllIssuedCertificates(BlockingCollection<AnyCAPluginCertificate> certificatesBuffer, CancellationToken cancelToken, DateTime? issuedAfter = null);
     /// <summary>
+    /// Lists the issued certificates of the CA one at a time, for the toolkit's synchronization (which owns the Gateway's
+    /// buffer). Same request, filter and per-certificate rules as <see cref="DownloadAllIssuedCertificates"/>.
+    /// The default body exists only so that existing implementations (test doubles) that never take part in a
+    /// synchronization keep compiling; <see cref="GCPCASClient"/> overrides it.
+    /// </summary>
+    /// <param name="issuedAfter">Only certificates updated at or after this time, when given.</param>
+    /// <param name="cancelToken">The <see cref="CancellationToken"/> passed to the Google SDK call.</param>
+    IAsyncEnumerable<AnyCAPluginCertificate> ListIssuedCertificates(DateTime? issuedAfter, CancellationToken cancelToken)
+        => throw new NotSupportedException($"{GetType().Name} does not list certificates for synchronization.");
+    /// <summary>
     /// Enrolls a certificate using a configured <see cref="ICreateCertificateRequestBuilder"/> and returns the result.
     /// </summary>
     /// <param name="certificateRequestBuilder">

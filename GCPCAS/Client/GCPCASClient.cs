@@ -17,6 +17,7 @@ limitations under the License.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
@@ -215,31 +216,24 @@ public class GCPCASClient : IGCPCASClient
 
 
     /// <summary>
-    /// Downloads all issued certificates from the GCP CAS service and adds them to the provided <see cref="BlockingCollection{T}"/>. This call can be cancelled by passing a <see cref="CancellationToken"/>.
+    /// Reads the certificates of the pool from GCP and hands them on one at a time, in the order GCP lists them. This is the
+    /// listing the toolkit's synchronization consumes (<see cref="GCPCASCAPlugin"/> turns each one into a record); it does
+    /// not touch the Gateway's buffer, and the toolkit completes that buffer whatever happens here.
     /// </summary>
-    /// <param name="certificatesBuffer">
-    /// A <see cref="BlockingCollection{T}"/> to which the downloaded certificates will be added.
+    /// <remarks>
+    /// Nothing happens until the first item is asked for (an iterator), so the enabled check and every failure before the
+    /// first page are thrown from the first <c>MoveNextAsync</c>. A certificate of another CA (when <c>CAId</c> is set) and a
+    /// certificate whose subject the Gateway could not parse are not returned (the second is logged at Error as [SYNC-SKIP]).
+    /// </remarks>
+    /// <param name="issuedAfter">
+    /// When given, only certificates with <c>update_time</c> at or after this time are listed (filter string unchanged:
+    /// <c>update_time >= {Timestamp}</c> from the time converted to UTC).
     /// </param>
-    /// <param name="cancelToken">
-    /// A <see cref="CancellationToken"/> that can be used to cancel the operation.
-    /// </param>
-    /// <returns>
-    /// The number of certificates downloaded.
-    /// </returns>
-    /// <exception cref="Exception">
-    /// Thrown if the <see cref="BlockingCollection{T}"/> is null or if the operation fails.
-    /// </exception>
-    public async Task<int> DownloadAllIssuedCertificates(BlockingCollection<AnyCAPluginCertificate> certificatesBuffer, CancellationToken cancelToken, DateTime? issuedAfter = null)
+    /// <param name="cancelToken">Passed to the Google SDK as the only call setting.</param>
+    public async IAsyncEnumerable<AnyCAPluginCertificate> ListIssuedCertificates(DateTime? issuedAfter, [EnumeratorCancellation] CancellationToken cancelToken)
     {
         _logger.MethodEntry();
         EnsureClientIsEnabled();
-
-        if (certificatesBuffer == null)
-        {
-            string message = "Failed to download issued certificates - certificatesBuffer is null";
-            _logger.LogError(message);
-            throw new ArgumentNullException(nameof(certificatesBuffer), message);
-        }
 
         _logger.LogTrace($"Setting up {typeof(ListCertificatesRequest).ToString()} with {this.ToString()}");
 
@@ -274,8 +268,24 @@ public class GCPCASClient : IGCPCASClient
 
         try
         {
-            await foreach (var response in certificates.AsRawResponses())
+            await using IAsyncEnumerator<ListCertificatesResponse> pages = certificates.AsRawResponses().GetAsyncEnumerator();
+            while (true)
             {
+                ListCertificatesResponse response;
+                try
+                {
+                    if (!await pages.MoveNextAsync())
+                    {
+                        break;
+                    }
+                    response = pages.Current;
+                }
+                catch (Exception ex)
+                {
+                    LogListingFailure(ex);
+                    throw;
+                }
+
                 if (response.Certificates == null)
                 {
                     _logger.LogWarning($"GCP returned null certificate list for page number {pageNumber} - continuing {this.ToString()}");
@@ -284,58 +294,127 @@ public class GCPCASClient : IGCPCASClient
 
                 foreach (Certificate certificate in response.Certificates)
                 {
-                    if (caFilter != null)
+                    AnyCAPluginCertificate pluginCertificate;
+                    bool skippedByGuard;
+                    try
                     {
-                        CertificateAuthorityName issuer = CertificateAuthorityName.Parse(certificate.IssuerCertificateAuthority);
-                        if (issuer.CertificateAuthorityId != caFilter)
-                        {
-                            _logger.LogTrace($"Skipping certificate {certificate.CertificateName.CertificateId} - issued by {issuer.CertificateAuthorityId}, not {caFilter}");
-                            continue;
-                        }
+                        pluginCertificate = ConvertForSync(certificate, caFilter, out skippedByGuard);
                     }
-                    AnyCAPluginCertificate pluginCertificate = AnyCAPluginCertificateFromGCPCertificate(certificate);
+                    catch (Exception ex)
+                    {
+                        LogListingFailure(ex);
+                        throw;
+                    }
 
-                    // Mirror the subject handling the AnyCA Gateway performs when it builds the
-                    // /v2/certificate/search response: `new X509Name(true, netCert.Subject)`. That call throws
-                    // on subjects BouncyCastle cannot re-parse from .NET's string form, which 500s the entire
-                    // gateway search page and aborts Command's CA sync. Skip such certs here so they never enter
-                    // the gateway database and can never break the downstream sync.
-                    if (!GatewayCanParseSubject(pluginCertificate.Certificate, out string subject, out string skipReason))
+                    if (skippedByGuard)
                     {
                         skippedCertificates++;
-                        _logger.LogError($"[SYNC-SKIP] Skipping certificate {pluginCertificate.CARequestID} - its subject would fail the AnyCA Gateway X509Name parse and abort the sync. Subject='{subject}', reason: {skipReason}");
+                    }
+                    if (pluginCertificate == null)
+                    {
                         continue;
                     }
 
-                    certificatesBuffer.Add(pluginCertificate);
                     numberOfCertificates++;
                     _logger.LogDebug($"Found Certificate with name {certificate.CertificateName.CertificateId} {this.ToString()}");
+                    yield return pluginCertificate;
                 }
 
                 _logger.LogTrace($"Fetched page {pageNumber} - Next Page Token: {response.NextPageToken}");
                 pageNumber++;
             }
         }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.ResourceExhausted)
+        finally
+        {
+            // The buffer is not visible here any more (the toolkit owns it), so the count is the number handed on.
+            _logger.LogDebug($"Fetched {numberOfCertificates} certificates from GCP over {pageNumber} pages.");
+            _logger.LogInformation($"[SYNC-DIAG] Handed {numberOfCertificates} certificate(s) to the AnyCA Gateway buffer; skipped {skippedCertificates} certificate(s) with subjects the gateway cannot parse. Review the per-record [SYNC-DIAG]/[SYNC-SKIP] lines above for details.");
+        }
+        _logger.MethodExit();
+    }
+
+    /// <summary>
+    /// One listed certificate, ready for the Gateway: <see langword="null"/> when it belongs to another CA or when the
+    /// Gateway could not parse its subject (<paramref name="skippedByGuard"/> is then true for the second case).
+    /// Any exception (a malformed issuer name, a revocation without a time) is thrown to the caller, as it always was.
+    /// </summary>
+    private AnyCAPluginCertificate ConvertForSync(Certificate certificate, string caFilter, out bool skippedByGuard)
+    {
+        skippedByGuard = false;
+        if (caFilter != null)
+        {
+            CertificateAuthorityName issuer = CertificateAuthorityName.Parse(certificate.IssuerCertificateAuthority);
+            if (issuer.CertificateAuthorityId != caFilter)
+            {
+                _logger.LogTrace($"Skipping certificate {certificate.CertificateName.CertificateId} - issued by {issuer.CertificateAuthorityId}, not {caFilter}");
+                return null;
+            }
+        }
+        AnyCAPluginCertificate pluginCertificate = AnyCAPluginCertificateFromGCPCertificate(certificate);
+
+        // Mirror the subject handling the AnyCA Gateway performs when it builds the
+        // /v2/certificate/search response: `new X509Name(true, netCert.Subject)`. That call throws
+        // on subjects BouncyCastle cannot re-parse from .NET's string form, which 500s the entire
+        // gateway search page and aborts Command's CA sync. Skip such certs here so they never enter
+        // the gateway database and can never break the downstream sync.
+        if (!GatewayCanParseSubject(pluginCertificate.Certificate, out string subject, out string skipReason))
+        {
+            skippedByGuard = true;
+            _logger.LogError($"[SYNC-SKIP] Skipping certificate {pluginCertificate.CARequestID} - its subject would fail the AnyCA Gateway X509Name parse and abort the sync. Subject='{subject}', reason: {skipReason}");
+            return null;
+        }
+
+        return pluginCertificate;
+    }
+
+    private void LogListingFailure(Exception ex)
+    {
+        if (ex is RpcException rpc && rpc.StatusCode == StatusCode.ResourceExhausted)
         {
             _logger.LogError($"Rate limit exceeded while fetching certificates: {ex.Message}");
-            throw;
         }
-        catch (OperationCanceledException)
+        else if (ex is OperationCanceledException)
         {
             _logger.LogWarning("Certificate download operation was canceled.");
-            throw;
         }
-        catch (Exception ex)
+        else
         {
             _logger.LogError($"Unexpected error while fetching certificates: {ex.Message}");
-            throw;
+        }
+    }
+
+    /// <summary>
+    /// Downloads all issued certificates and adds them to the provided <see cref="BlockingCollection{T}"/>, completing it
+    /// whatever happens once the call has started. The plugin itself no longer uses this (the toolkit's synchronization
+    /// reads <see cref="ListIssuedCertificates"/> and owns the buffer); it stays as the seam the existing tests and the
+    /// integration tests call.
+    /// </summary>
+    /// <returns>The number of certificates added.</returns>
+    /// <exception cref="Exception">Thrown if the <see cref="BlockingCollection{T}"/> is null or if the operation fails.</exception>
+    public async Task<int> DownloadAllIssuedCertificates(BlockingCollection<AnyCAPluginCertificate> certificatesBuffer, CancellationToken cancelToken, DateTime? issuedAfter = null)
+    {
+        _logger.MethodEntry();
+        EnsureClientIsEnabled();
+
+        if (certificatesBuffer == null)
+        {
+            string message = "Failed to download issued certificates - certificatesBuffer is null";
+            _logger.LogError(message);
+            throw new ArgumentNullException(nameof(certificatesBuffer), message);
+        }
+
+        int numberOfCertificates = 0;
+        try
+        {
+            await foreach (AnyCAPluginCertificate certificate in ListIssuedCertificates(issuedAfter, cancelToken))
+            {
+                certificatesBuffer.Add(certificate);
+                numberOfCertificates++;
+            }
         }
         finally
         {
             certificatesBuffer.CompleteAdding();
-            _logger.LogDebug($"Fetched {certificatesBuffer.Count} certificates from GCP over {pageNumber} pages.");
-            _logger.LogInformation($"[SYNC-DIAG] Handed {numberOfCertificates} certificate(s) to the AnyCA Gateway buffer; skipped {skippedCertificates} certificate(s) with subjects the gateway cannot parse. Review the per-record [SYNC-DIAG]/[SYNC-SKIP] lines above for details.");
         }
         _logger.MethodExit();
         return numberOfCertificates;

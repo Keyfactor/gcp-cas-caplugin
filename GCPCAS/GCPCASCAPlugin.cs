@@ -17,6 +17,7 @@ limitations under the License.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Cloud.Security.PrivateCA.V1;
@@ -25,6 +26,7 @@ using Keyfactor.CAPlugin.Toolkit.Abstractions;
 using Keyfactor.CAPlugin.Toolkit.Config;
 using Keyfactor.CAPlugin.Toolkit.Gateway;
 using Keyfactor.CAPlugin.Toolkit.Logging;
+using Keyfactor.CAPlugin.Toolkit.Sync;
 using Keyfactor.Extensions.CAPlugin.GCPCAS.Client;
 using Keyfactor.Logging;
 using Keyfactor.PKI.Enums.EJBCA;
@@ -247,54 +249,60 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Synchronization. The base class's <c>Synchronize</c> checks the plugin is configured and enabled, starts the flow, and
+    /// feeds the Gateway's buffer from this sequence through the toolkit's sync engine (bounded buffering, the buffer
+    /// completed whatever happens). The request to GCP is the one the plugin has always made: the pool, filtered by
+    /// <c>update_time</c> only when the toolkit gives a <see cref="SyncContext.Since"/>, and the client-side filter by issuing CA.
+    /// </summary>
+    protected override async IAsyncEnumerable<CaCertificateRecord> ListCertificatesAsync(GCPCASConfig config, SyncContext context, [EnumeratorCancellation] CancellationToken ct)
+    {
+        IGCPCASClient client = Client ?? CreateClient(config);
+        DateTime? since = context.Since?.UtcDateTime;
+        await foreach (AnyCAPluginCertificate found in client.ListIssuedCertificates(since, ct))
+        {
+            yield return RecordFrom(found);
+        }
+    }
+
+    /// <summary>
+    /// What the Gateway calls. The base class does everything (enabled and configured checks, the flow, the sync engine with
+    /// its bounded buffering, completing the buffer whatever happens), but its own <c>Synchronize</c> would hand the Gateway
+    /// each certificate as base64 DER without PEM headers, and the owner decided (baseline Q22) that the Gateway keeps
+    /// receiving the PEM with headers exactly as GCP sent it. The toolkit has no switch for that, so this method does what
+    /// the base class's does, with the two members the toolkit documents for it (<see cref="SyncBuffer.ProduceAsync{T}(BlockingCollection{T}, Func{Action{T}, Task}, CancellationToken)"/>
+    /// and <c>SynchronizeCoreAsync</c>), and builds each <see cref="AnyCAPluginCertificate"/> itself, with the certificate
+    /// text the hook read. Delete it when the owner accepts the toolkit's form.
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="lastSync"/> goes to the toolkit converted with <see cref="DateTime.ToUniversalTime"/>, which is what
+    /// the old client did to it before building the filter: the toolkit itself reads a <see cref="DateTimeKind.Unspecified"/>
+    /// time as UTC, the old code read it as local time.
+    /// </remarks>
     public new async Task Synchronize(BlockingCollection<AnyCAPluginCertificate> blockingBuffer, DateTime? lastSync, bool fullSync, CancellationToken cancelToken)
     {
-        _logger.MethodEntry();
-        string syncType = fullSync ? "Full" : "Incremental";
-        using var flow = FlowLogger.Begin(_logger, $"Synchronize-{syncType}");
-        _logger.LogTrace($"Synchronize called. fullSync={fullSync}, lastSync={lastSync?.ToString("o") ?? "(null)"}, blockingBuffer is {(blockingBuffer == null ? "NULL" : "present")}");
-
         if (blockingBuffer == null)
         {
-            flow.FailStep("ValidateBuffer", "blockingBuffer is null");
             throw new ArgumentNullException(nameof(blockingBuffer), "blockingBuffer cannot be null in Synchronize");
         }
 
-        if (fullSync && lastSync != null)
-        {
-            _logger.LogInformation("Performing a full CA synchronization");
-            lastSync = null;
-            flow.Step("DetermineFilter", "Full sync - clearing date filter");
-        }
-        else
-        {
-            _logger.LogInformation($"Performing an incremental CA synchronization - downloading certificates issued after {lastSync}");
-            flow.Step("DetermineFilter", $"Incremental - issuedAfter={lastSync?.ToString("o") ?? "(null)"}");
-        }
-
-        int certificates = 0;
-        try
-        {
-            await flow.StepAsync("DownloadAllIssuedCertificates", async () =>
-            {
-                certificates = await Client.DownloadAllIssuedCertificates(blockingBuffer, cancelToken, lastSync);
-            }, $"buffered count after download");
-            flow.Step("Synchronized", $"{certificates} certificate(s)");
-            _logger.LogDebug($"Synchronized {certificates} certificates");
-        }
-        catch (OperationCanceledException)
-        {
-            flow.FailStep("Cancelled", "operation was cancelled");
-            throw;
-        }
-        catch (Exception e)
-        {
-            flow.FailStep("SyncError", e.Message);
-            _logger.LogError($"GCP CAS Synchronize task failed: {e.Message}");
-            throw;
-        }
-        _logger.MethodExit();
+        DateTimeOffset? since = lastSync.HasValue ? new DateTimeOffset(lastSync.Value.ToUniversalTime()) : null;
+        await SyncBuffer.ProduceAsync(
+            blockingBuffer,
+            add => SynchronizeCoreAsync(record => add(ForGateway(record)), since, fullSync, cancelToken),
+            cancelToken);
     }
+
+    /// <summary>The Gateway's certificate for a record: the values <see cref="RecordFrom"/> put in, as the old code gave them.</summary>
+    private static AnyCAPluginCertificate ForGateway(CaCertificateRecord record) => new AnyCAPluginCertificate
+    {
+        CARequestID = record.CaRequestId.ToString(),
+        Certificate = record.Certificate,
+        Status = record.GatewayStatusCode ?? (int)GcpCertificateStatus.ToGateway(record.Status),
+        ProductID = record.ProductId,
+        RevocationDate = record.RevocationDate?.UtcDateTime,
+        RevocationReason = record.RevocationReason,
+    };
 
     public new async Task<EnrollmentResult> Enroll(string csr, string subject, Dictionary<string, string[]> san, EnrollmentProductInfo productInfo, RequestFormat requestFormat, EnrollmentType enrollmentType)
     {
