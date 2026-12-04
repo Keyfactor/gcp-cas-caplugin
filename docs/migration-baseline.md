@@ -1,0 +1,627 @@
+# GCP CAS AnyCA plugin: migration baseline (stage M0)
+
+Written 2026-12-03 on branch `feature/toolkit-migration` (from `origin/main`, HEAD `ab97771`, "Merge 1.3.4 to main (#32)").
+Nothing in this stage changed code, tests or project files. This file is the reference for "behaves as it did".
+
+How to read it:
+
+- Every statement is `path:line` relative to the repository root. Lines are as of `ab97771`.
+- **Confirmed** means read in code. **Probed** means I ran a small throw-away program outside the repository to check a .NET behaviour. **Inferred** means reasoned from code, not executed. **UNVERIFIED** means I could not check it; each is repeated in section 15.
+- The plugin implements `IAnyCAPlugin` directly and wraps `Google.Cloud.Security.PrivateCA.V1` over gRPC. There is no HTTP layer.
+
+## 0. Starting point (re-run in this stage)
+
+| Command | Result |
+|---|---|
+| `dotnet build -c Release` | 0 errors (given by the person, not re-run) |
+| `dotnet test GCPCAS.sln -c Release` | `Passed! - Failed: 0, Passed: 14, Skipped: 4, Total: 18, Duration: 1 s - GCPCAS.Tests.dll (net8.0)` |
+
+**Test count to compare every later stage against: 18 (14 pass, 4 skipped).** The 4 skipped are the integration tests, skipped because `GCP_PROJECT_ID`, `GCP_LOCATION_ID`, `GCP_CAS_CAPOOL`, `GCP_CAS_CAID` are not set (`GCPCAS.Tests/IntegrationTestingFact.cs:26-34`). `git status` after the run shows only `AGENTS.md` and `MIGRATION-PROMPTS.md` untracked (`bin/` and `obj/` are ignored).
+
+**Toolkit documentation caveat.** The task names toolkit `0.1.0-preview.13`. A test restore of preview.13 (in a scratch project outside the repository, using the machine's already-configured sources) failed with `NU1301 ... 401 (Unauthorized)` for the `Keyfactor Dev` feed (`https://pkgs.dev.azure.com/Keyfactor/_packaging/KeyfactorPackages/nuget/v3/index.json`). Preview.13 is not in the local NuGet cache; the newest local version is **preview.12** (`~/.nuget/packages/keyfactor.caplugin.toolkit.*/0.1.0-preview.12/lib/net8.0/*.xml`). Section 13 is therefore written from preview.12 XML documentation. Anything that exists only in preview.13 is marked UNVERIFIED. Local versions are not contiguous (for example `http` has no preview.4, `core` has no preview.4 to 7), which is irrelevant here but explains why I did not guess.
+
+---
+
+## 1. Build
+
+Source: `GCPCAS/GCPCAS.csproj`, `GCPCAS.Tests/GCPCAS.Tests.csproj`, `GCPCAS.sln`.
+
+### 1.1 Plugin project `GCPCAS/GCPCAS.csproj`
+
+| Item | Value | Line |
+|---|---|---|
+| Target frameworks | `net6.0;net8.0;net10.0` | `GCPCAS.csproj:3` |
+| ImplicitUsings | disabled | `:4` |
+| Nullable | not set (off) | (absent) |
+| CopyLocalLockFileAssemblies | true | `:5` |
+| RootNamespace / AssemblyName | `Keyfactor.Extensions.CAPlugin.GCPCAS` / `GCPCASCAPlugin` | `:6-7` |
+| InternalsVisibleTo | `GCPCAS.Tests` | `:10` |
+| `manifest.json` | `CopyToOutputDirectory=Always` | `:23-25` |
+
+Package references (all pinned in the project file, no central package management):
+
+| Package | Version | Line | Note |
+|---|---|---|---|
+| `BouncyCastle.Cryptography` | 2.6.2 | `:16` | Pinned on purpose so the sync subject guard parses like the Gateway (comment `:13-15`; "same build as the Gateway" is the authors' claim, UNVERIFIED here) |
+| `Google.Cloud.Security.PrivateCA.V1` | 3.9.0 | `:17` | |
+| `Keyfactor.AnyGateway.IAnyCAPlugin` | 3.0.0 | `:18` | |
+| `Keyfactor.Logging` | 1.1.1 | `:19` | |
+| `Keyfactor.PKI` | 5.5.0 | `:20` | Used for `EndEntityStatus` |
+
+Transitive packages that matter (from `dotnet list package --include-transitive`): `Google.Api.Gax(.Grpc)` 4.8.0, `Google.Apis.Auth` 1.67.0, `Google.Protobuf` 3.25.0, `Grpc.Net.Client` / `Grpc.Core.Api` / `Grpc.Auth` 2.60.0, `Microsoft.Extensions.Logging.Abstractions` 6.0.0, and **`Newtonsoft.Json` 13.0.3, which the code uses (`GCPCASClient.cs:33`, `CreateCertificateRequestBuilder.cs:23`) without a direct reference**.
+
+### 1.2 Test project `GCPCAS.Tests/GCPCAS.Tests.csproj`
+
+`net8.0` only (`:4`), ImplicitUsings enabled (`:5`), Nullable enabled (`:6`), `IsTestProject` (`:9`). Packages: `coverlet.collector` 6.0.0, `Microsoft.NET.Test.Sdk` 17.8.0, `NLog.Extensions.Logging` 5.3.8, `xunit` 2.5.3, `xunit.runner.visualstudio` 2.5.3 (`:13-17`). Project reference to `..\GCPCAS\GCPCAS.csproj` (`:25`). `xunit.runner.json` is copied (`:29`) and turns off assembly and collection parallelism (`xunit.runner.json:3-4`).
+
+### 1.3 Manifests and repository files
+
+- `integration-manifest.json` (repo root): `name` "GCP CAS AnyCA REST plugin" (`:3`), `status` production (`:5`), `integration_type` anyca-plugin (`:6`), `support_level` kf-supported (`:7`), **`gateway_framework` "24.2"** (`:10`), `release_dir` `GCPCAS/bin/Release` (`:11`), `release_project` `GCPCAS/GCPCAS.csproj` (`:12`), `about.carest.ca_plugin_config` 6 entries (`:15-40`), `about.carest.enrollment_config` 1 entry (`:41-46`). The entries carry name and description only (no type, default, secret flag).
+- `GCPCAS/manifest.json`: registers `Keyfactor.AnyGateway.Extensions.IAnyCAPlugin` -> `GCPCASCAPlugin`, `assemblypath` `GCPCASCAPlugin.dll`, `TypeFullName` `Keyfactor.Extensions.CAPlugin.GCPCAS.GCPCASCAPlugin` (`manifest.json:2-9`). The assembly name there must match `AssemblyName` (`GCPCAS.csproj:7`).
+- CI: `.github/workflows/keyfactor-bootstrap-workflow.yml` is a thin caller of the reusable workflow `keyfactor/actions/.github/workflows/starter.yml@v3` (`:14`). It runs on `workflow_dispatch`, `pull_request` (opened, closed, synchronize, edited, reopened), `push`, and `create` of `release-*.*` branches (`:3-10`). Secrets passed: `V2BUILDTOKEN`, `APPROVE_README_PUSH`, `KF_GPG_PRIVATE_KEY`, `KF_GPG_PASSPHRASE`, `SAST_TOKEN` (`:16-20`). What `starter.yml@v3` builds, which frameworks it builds, and whether it runs `dotnet test` is **UNVERIFIED** (the reusable workflow is not in the repository).
+- `CHANGELOG.md`: latest entry 1.3.4 (`:1-2`). The project file carries no `<Version>`; where the version comes from is UNVERIFIED (likely the release tooling).
+- Not present: `Directory.Build.props`, `Directory.Packages.props`, `nuget.config`, `global.json`, `tools/`, `compatibility.json`.
+- Machine-specific content in project files: none found (no absolute paths, hint paths or local package sources).
+- `README.md` is produced by Keyfactor's doctool from `docsource/configuration.md` and `integration-manifest.json` (the CA Connection list in `README.md:150-155` is not in `docsource/configuration.md`); that the doctool is used is inferred from the file shapes, UNVERIFIED.
+
+### 1.4 Frameworks: toolkit consequence (preview.12 package metadata)
+
+All toolkit packages at preview.12 ship **`lib/net8.0` only**. A `net6.0` target cannot consume them; `net10.0` consumes the `net8.0` asset. This agrees with the owner decision to drop `net6.0` (section 14). The toolkit `Gateway` package depends on `Keyfactor.AnyGateway.IAnyCAPlugin` 3.3.0, `Keyfactor.Logging` 1.3.0, `Keyfactor.PKI` 8.3.1, `Microsoft.Extensions.Logging.Abstractions` 8.0.2 (preview.12 `.nuspec`), against the plugin's present 3.0.0 / 1.1.1 / 5.5.0 / 6.0.0. Raising these is a package version change that needs approval (AGENTS rule 12) and a check against `gateway_framework` 24.2 (Q4).
+
+---
+
+## 2. CA connection settings
+
+### 2.1 What the Gateway sees (`GCPCASPluginConfig.GetPluginAnnotations`, `GCPCAS/GCPCASCAPluginConfig.cs:54-101`)
+
+Returned by `GetCAConnectorAnnotations` (`GCPCASCAPlugin.cs:61-66`). Each is a `PropertyConfigInfo` with `Comments`, `Hidden`, `DefaultValue`, `Type`. Dictionary order is as listed.
+
+| Name (exact) | Type string | Default shown | Hidden | Secret | Line |
+|---|---|---|---|---|---|
+| `LocationId` | `"String"` | `""` | false | no | `:58-64` |
+| `ProjectId` | `"String"` | `""` | false | no | `:65-71` |
+| `CAPool` | `"String"` | `""` | false | no | `:72-78` |
+| `CAId` | `"String"` | `""` | false | no | `:79-85` |
+| `Enabled` | `"Boolean"` | `true` (a `bool`) | false | no | `:86-92` |
+| `ServiceAccountKey` | `"Secret"` | `""` | **true** | yes (by type and hidden flag) | `:93-99` |
+
+Comments text: identical to `integration-manifest.json` descriptions (section 2.4). Names are constants at `:31-36`.
+
+Required-ness is not expressed in the annotations. It is enforced in code (2.2).
+
+### 2.2 How each is parsed and what happens when missing or malformed
+
+Binding: `GCPCASCAPlugin.GCPCASClientFromCAConnectionData` (`GCPCASCAPlugin.cs:212-263`), called from `Initialize` (`:57`) and `ValidateCAConnectionInfo` (`:99`).
+
+1. `JsonSerializer.Serialize(connectionData)` then `JsonSerializer.Deserialize<GCPCASPluginConfig.Config>(rawData)` (`:216-217`), `System.Text.Json` with default options. `Config` has six properties and no initializers (`GCPCASCAPluginConfig.cs:39-47`).
+2. Probed behaviour of that exact pattern (throw-away program, net8.0):
+   - property names are **case-sensitive**: `projectid` does not bind (property stays `null`);
+   - `Enabled` as the string `"false"` throws `JsonException: The JSON value could not be converted to System.Boolean`;
+   - a number where a string is expected (`"ProjectId":123`) throws `JsonException`;
+   - `Enabled` absent -> **`false`** (the C# default), although the annotation default is `true` (`GCPCASCAPluginConfig.cs:90`);
+   - unknown keys are ignored; a `null` dictionary serializes to `null` and deserializes to `null`, so `_config.LocationId` then throws `NullReferenceException` (`:219`).
+3. Trace-logs LocationId, ProjectId, CAPool, CAId, Enabled (`:219-223`). Not ServiceAccountKey.
+4. If `!_config.Enabled`: logs a warning, returns **before** validating anything and **before** building or touching a client (`:225-230`).
+5. If enabled: collects missing names among `LocationId`, `ProjectId`, `CAPool` using `string.IsNullOrEmpty` (`:232-237`); non-empty -> `throw new ArgumentException("The following required fields are missing or empty: ...")` (`:239-242`). A whitespace-only value passes this check.
+6. Client: if a client was injected (test-only constructor `:46-52`) it is kept and the settings' ids are ignored (`:244-247`); otherwise `new GCPCASClient(LocationId, ProjectId, CAPool, CAId, ServiceAccountKey)` (`:251`). Then `Client.Enable()` (`:256`). The `else Client.Disable()` branch (`:258-260`) is unreachable (the disabled case already returned at `:229`).
+
+| Setting | Type / parse | Default when absent | Required | Malformed or missing |
+|---|---|---|---|---|
+| `LocationId` | string, verbatim | `null` | yes when `Enabled` (`:234`) | missing/empty: `ArgumentException` (thrown to caller); whitespace/odd value: accepted here, fails later inside the Google resource-name constructor or at GCP (UNVERIFIED which) |
+| `ProjectId` | string, verbatim | `null` | yes when `Enabled` (`:235`) | same |
+| `CAPool` | string, verbatim | `null` | yes when `Enabled` (`:236`) | same |
+| `CAId` | string, verbatim | `null` (= "pool level", `GCPCASClient.cs:167,246`) | no (CHANGELOG 1.1.2 `:20-21`) | wrong id: `GetCertificateAuthorityAsync` throws `RpcException` NotFound in validate (`GCPCASClient.cs:188`); at sync it silently yields zero certificates (client-side filter, 12 D8) |
+| `Enabled` | bool via STJ | **`false`** | n/a | `"true"`/`"false"` strings throw `JsonException`; absent = disabled |
+| `ServiceAccountKey` | string, verbatim, never trimmed or validated | `null` (= use ADC) | no | non-empty value goes to `builder.JsonCredentials` (`GCPCASClient.cs:75-79`); invalid JSON fails in `builder.Build()` (`:85`) with a Google auth exception whose type and text I did not verify |
+
+Also: `Initialize` ignores the `ICertificateDataReader` it is given (`GCPCASCAPlugin.cs:54`; the field `_certificateDataReader` at `:35` is never assigned).
+
+### 2.3 Settings the Gateway sees but the plugin never reads, and vice versa
+
+None. All six annotated settings are bound; no other key is read.
+
+### 2.4 Four-source comparison (annotations, `integration-manifest.json`, `docsource/configuration.md`, `README.md`)
+
+| Aspect | Annotations (code) | `integration-manifest.json` | `docsource/configuration.md` | `README.md` |
+|---|---|---|---|---|
+| Six connection settings listed with description | yes (`:58-99`) | yes (`:15-40`), text identical to code | **no** (no CA Connection list; the file covers overview, auth, root CA, gateway registration, templates, setup, test cases) | yes (`README.md:150-155`), text identical |
+| Types / defaults / secret | yes | **no** (name and description only) | n/a | no |
+| `CertificateLifetimeDays` | yes (`:107-113`, default 365, "Number") | yes (`:42-45`), text identical | **not mentioned** (grep for "lifetime" finds only the JSON sample at `docsource/configuration.md:218`) | **not mentioned** (only a JSON sample at `README.md:298`) |
+| `ExtensionData*` template parameters | not annotated | not listed | not mentioned | not mentioned |
+| `Enabled` default | annotation `true` | not stated | not stated | not stated; **code binds `false` when absent** |
+| `CAId` optional | not stated in comment | not stated | n/a | not stated; CHANGELOG 1.1.2 says it is optional |
+| `ServiceAccountKey` optional + ADC fallback | in comment | in comment | yes (`docsource/configuration.md:26-34`) | yes (`README.md:67-79`) |
+| Supported frameworks | n/a | n/a | n/a | `README.md:121-130` says `net6.0` or `net8.0` only; the build also makes `net10.0` |
+| IAM permissions | n/a | n/a | `:50-56` | `README.md:93-99`; **lacks the permission for `GetCaPool`** that pool-level validation calls (`GCPCASClient.cs:172`), Inferred: `privateca.caPools.get` |
+| Gateway version | `gateway_framework` 24.2 | `:10` | n/a | "24.2 and later" (`README.md:56`) |
+
+Disagreements to resolve in M7: (a) `Enabled` default; (b) `CertificateLifetimeDays` and `ExtensionData-<oid>` undocumented in README/docsource; (c) README framework folders; (d) README permission list; (e) annotation type strings `"Boolean"` and `"Secret"` (see section 13).
+
+---
+
+## 3. Enrollment (template) parameters
+
+Annotations: `GCPCASPluginConfig.GetTemplateParameterAnnotations` (`GCPCASCAPluginConfig.cs:103-115`), returned by `GetTemplateParameterAnnotations` (`GCPCASCAPlugin.cs:68-73`).
+
+| Name (exact) | Type | Default | Hidden | Where used |
+|---|---|---|---|---|
+| `CertificateLifetimeDays` | `"Number"` | `365` (int, `DefaultCertificateLifetime` at `GCPCASCAPluginConfig.cs:27`) | false | `CreateCertificateRequestBuilder.cs:70-76` (parse), `:206` (used) |
+
+Parsing (`CreateCertificateRequestBuilder.cs:66-77`): runs only if `productInfo.ProductParameters != null`; `TryGetValue("CertificateLifetimeDays")` (key match is whatever comparer the Gateway's dictionary has, UNVERIFIED); `int.TryParse(value, out _certificateLifetimeDays)`; used as `Duration.FromTimeSpan(new TimeSpan(days, 0, 0, 0))` (`:206`). **Bug: a value that is not a whole number leaves the field at 0, not 365** (12 D1). Probed: `int.TryParse("abc"/null/"")` sets the out value to 0. Probed: `new TimeSpan(int.MaxValue,0,0,0)` throws `ArgumentOutOfRangeException` (the builder's `Build` runs inside the client's `try`, so this becomes a Failed result, `GCPCASClient.cs:572-579`). Negative values are accepted and sent.
+
+Undeclared, dynamic parameters: **any parameter whose key starts with `ExtensionData`** (`:82`, `StartsWith`, culture-sensitive, case-sensitive) becomes an additional X.509 extension. The OID is `key.Replace("ExtensionData-", "")` (`:84`), the value is `param.Value` base64-decoded to the DER extension value (`:245,254`). OID `2.5.29.17` (SAN) is skipped on purpose (`:88-89`, CHANGELOG 1.3.2). The extension is created non-critical (`Critical` is never set, `:248-255`). Failures (bad base64, null, non-numeric arc, arc over `Int32.MaxValue`) are caught, logged at Error and the extension is dropped (`:257-261`); the enrollment proceeds without it (12 D9).
+
+Product (template) id is also read here: `productInfo.ProductID == "Default"` -> no template; otherwise the id is used as the GCP template id (`:55-64`, `:211-216`).
+
+No other parameter is read. The Gateway's other parameters (for example the prior certificate serial on renewal) are ignored.
+
+---
+
+## 4. Product ids offered, and older names accepted
+
+- Offered: `GetProductIds` (`GCPCASCAPlugin.cs:75-80`) returns `Client.GetTemplates()` (`GCPCASClient.cs:616-647`): one call `ListCertificateTemplates(parent = projects/{project}/locations/{location})` (`:622,625`), iterated over all pages with `AsRawResponses()` (`:631`), adding each `template.CertificateTemplateName.CertificateTemplateId` (`:636`), then appends the constant **`Default`** (`GCPCASPluginConfig.NoTemplateName`, `GCPCASCAPluginConfig.cs:26`; appended `:644`). Order: API order, `Default` last. Templates are per project and location, **not** per pool or CA; the same list is offered to every CA in that location.
+- The call is **synchronous** (blocking gRPC, no token) and uncached (every call lists again).
+- `Default` means "no template": `_certificateTemplate = null`, no `CertificateTemplate` is set on the request (`CreateCertificateRequestBuilder.cs:55-59,211-216`). Match is exact, case-sensitive.
+- Older names accepted: **none** in code. The constant is the only alias; no migration shim, no history of product-id renames found in `CHANGELOG.md`.
+- Edge: a real GCP template whose id is `Default` would appear twice and always be treated as "no template" (12 D17).
+- Enrollment does not check that the product id is in the offered list; `ValidateProductInfo` does not either (`GCPCASCAPlugin.cs:104-111`). An unknown id goes to GCP as a template path and fails there with an `RpcException` -> Failed result (`GCPCASClient.cs:554-562`).
+- Disabled configuration: `GetProductIds` throws `NullReferenceException` on a fresh instance (`Client` is null, `:79`); see 12 D3.
+
+---
+
+## 5. The request id
+
+- Format: the GCP **certificate id**, one string, no project, location or pool in it. For certificates enrolled by this plugin it is `Guid.NewGuid().ToString()` (36 characters, lowercase hex with hyphens), created in `CreateCertificateRequestBuilder.Build` (`:221`) and used as `CreateCertificateRequest.CertificateId`. For certificates created elsewhere in the pool it is whatever id GCP holds (the sync tests use ids such as `baseline-app-01`, `SyncSkipContinuationTests.cs:77-84`).
+- Built at enrollment: `CARequestID = certificate.CertificateName.CertificateId` (`GCPCASClient.cs:548`), taken from the response.
+- Reported by synchronization: `CARequestID = certificate.CertificateName.CertificateId` (`GCPCASClient.cs:393,405`), same field, so a record is reported under the id it was enrolled under.
+- Parsed where it is read: nowhere is it parsed. It is passed verbatim into `new CertificateName(project, location, pool, certificateId)` in `DownloadCertificate` (`GCPCASClient.cs:359`) and `RevokeCertificate` (`:603`), using the **currently configured** project, location and pool. Consequence: changing `ProjectId`, `LocationId` or `CAPool` on a CA record makes every stored id resolve in a different place; the id does not carry the CA id, so ids from another CA in the same pool also resolve (12 D13).
+- Null or empty id: the `CertificateName` constructor rejects it (exception type UNVERIFIED); in `GetSingleRecord` the flow name uses `caRequestID ?? "null"` (`GCPCASCAPlugin.cs:165`) so logging itself is null-safe.
+- Legacy or older id formats: **none found** in code, tests or changelog. Whether any Gateway database holds another format is not knowable from the repository (Q9).
+- Toolkit consequence: a single-part `CaRequestId` with no adapter is enough, provided no GCP certificate id contains `|` or `\` (GCP ids are `[a-zA-Z0-9_-]`, Inferred from GCP naming rules, UNVERIFIED here).
+
+---
+
+## 6. Operations
+
+Interface surface (`GCPCASCAPlugin : IAnyCAPlugin`, `GCPCASCAPlugin.cs:32`): `Initialize`, `GetCAConnectorAnnotations`, `GetTemplateParameterAnnotations`, `GetProductIds`, `Ping`, `ValidateCAConnectionInfo`, `ValidateProductInfo`, `Synchronize`, `GetSingleRecord`, `Enroll`, `Revoke`. There is no renew, reissue or decision method: `Enroll` takes `EnrollmentType`.
+
+gRPC service used: `google.cloud.security.privateca.v1.CertificateAuthorityService`. Resource names (all built by the Google resource-name classes): pool `projects/{p}/locations/{l}/caPools/{pool}`, CA `.../caPools/{pool}/certificateAuthorities/{ca}`, certificate `.../caPools/{pool}/certificates/{id}`, template `projects/{p}/locations/{l}/certificateTemplates/{id}`.
+
+### 6.0 Failure vocabulary used below
+
+| Plugin behaviour | Meaning |
+|---|---|
+| Returned as failed | `EnrollmentResult` with `Status=FAILED(11)` (only `Enroll`) |
+| Thrown | the exception leaves the plugin method; what the Gateway shows the operator for each exception type is **UNVERIFIED** (no Gateway source or documentation is available here) |
+| Swallowed | logged and dropped |
+
+Exception types that can leave the plugin, and where:
+
+| Exception | Source (examples) |
+|---|---|
+| `JsonException` | config binding (`GCPCASCAPlugin.cs:217`) |
+| `ArgumentException` | missing required settings (`:241`) |
+| `NullReferenceException` | `Client` is null when the configuration is disabled (`:79,143,169,194,207`), or `connectionInfo`/`_config` null (`:85,219`) |
+| `Exception` (plain) | `EnsureClientIsEnabled` (`GCPCASClient.cs:654`), tier and state checks (`:178,196,203`), unsupported request format (`CreateCertificateRequestBuilder.cs:116`) |
+| `Grpc.Core.RpcException` | any GCP call failing (NotFound, PermissionDenied, Unauthenticated, FailedPrecondition, InvalidArgument, ResourceExhausted, ...) in validate, sync, get, revoke, templates |
+| `OperationCanceledException` | sync only in practice |
+| `FormatException` | `CertificateAuthorityName.Parse(certificate.IssuerCertificateAuthority)` (`GCPCASClient.cs:283`) for a certificate with no or malformed issuer (Inferred) |
+| Google auth `InvalidOperationException` or similar | `builder.Build()` when no ADC and no key (`GCPCASClient.cs:85`), type UNVERIFIED |
+
+Flow logging (the plugin's own `FlowLogger`, `GCPCAS/FlowLogger.cs`): Trace-level only. `new FlowLogger` writes `===== FLOW START: {name} =====` (`:58`), each step a Trace line (`:66,78,84,94,...`), and `Dispose` renders a text diagram at Trace (`:242`). Flow names and steps are listed per operation below because M1 must keep "the same steps". No flow text is returned to the Gateway or the requester (no `StatusMessage` carries flow output).
+
+### 6.1 Initialize (`GCPCASCAPlugin.cs:54-59`)
+
+`MethodEntry` -> `GCPCASClientFromCAConnectionData(configProvider.CAConnectionData)` -> `MethodExit`. CA calls: none at initialize (`new GCPCASClient` builds a gRPC client and may read ADC from disk or the environment, `GCPCASClient.cs:74-85`; no network call is made by the plugin). Outcomes: disabled -> logs a warning and returns; enabled and valid -> `_config` and `Client` set and enabled; invalid -> throws (2.2). A throw from `Initialize` is "thrown"; Gateway behaviour UNVERIFIED. No flow.
+
+### 6.2 Validate connection (`ValidateCAConnectionInfo`, `GCPCASCAPlugin.cs:96-102`)
+
+1. `GCPCASClientFromCAConnectionData(connectionInfo)` runs **first and replaces the live `_config` and `Client`** (`:217,251`) (12 D2).
+2. returns `Ping()`.
+
+Not an `async` method: failures from step 1 are thrown synchronously, failures from `Ping` arrive in the returned task. No flow. Disabled -> step 1 returns early, `Ping` logs a warning and returns, so **a disabled CA always validates** (`:85-90`).
+
+### 6.3 Ping (`:82-94`)
+
+If `!_config.Enabled` -> warning, return (`_config` null throws `NullReferenceException`). Otherwise `Client.ValidateConnection()` (`GCPCASClient.cs:162-208`):
+
+- `CAId` empty: `GetCaPool(projects/{p}/locations/{l}/caPools/{pool})` (`:171-172`). `pool.Tier != Enterprise` -> `throw new Exception("CA Pool {pool} is in Tier {t}, expected Enterprise.")` (`:174-178`, also logged at Error).
+- `CAId` set: `GetCertificateAuthority(.../certificateAuthorities/{ca})` (`:187-188`). `State != Enabled` -> `Exception("CA {id} is in state {s}. Expected Enabled.")` (`:192-196`). `Tier != Enterprise` -> `Exception("CA {id} is in tier {t}. Only Enterprise tier is supported.")` (`:199-203`).
+- Only reads. It does not test list, create, revoke or template permissions. No token is passed. `RpcException` propagates untouched.
+
+### 6.4 Validate product (`ValidateProductInfo`, `:104-111`)
+
+Builds `new CreateCertificateRequestBuilder().WithEnrollmentProductInfo(productInfo)` and returns a completed task; `connectionInfo` is unused. This parses `CertificateLifetimeDays` and the extensions (3). It **cannot refuse anything** except by `NullReferenceException` for a null `productInfo`: bad lifetime is silently zeroed, bad extensions are logged and dropped, the product id is not compared with the offered list.
+
+### 6.5 Enroll new (`Enroll`, `:175-198`; client `GCPCASClient.cs:525-581`)
+
+Flow `Enroll-{enrollmentType}` (`:178`). Steps: `BuildRequest` (detail `subject='...', sanCount=N`, `:189`), `Enroll` (detail "status after enroll", `:195`).
+
+1. Builder, in this order (`:182-188`): `WithCsr(csr)`, `WithSubject(subject)`, `WithSans(san)`, `WithEnrollmentProductInfo(productInfo)`, `WithRequestFormat(requestFormat)` (**throws `Exception("Unsupported CSR format: ...")` for anything but `PKCS10`**, `CreateCertificateRequestBuilder.cs:114-117`, thrown from the plugin, not returned as Failed), `WithEnrollmentType(enrollmentType)` (**no-op**, `:104-109`).
+2. `Client.Enroll(builder, CancellationToken.None)` (`GCPCASCAPlugin.cs:194`; **token is never the Gateway's**, 12 D5). A null `Client` throws `NullReferenceException` here, outside the client's own `try` (12 D3).
+3. In `GCPCASClient.Enroll`, inside one `try` (`:527`): `EnsureClientIsEnabled` (`:530`), `Build(location, project, pool, caId)` (`:532`), Trace-log the full request JSON (`:536`), then **one CA call: `CreateCertificate`** with the cancellation token (`:539`).
+4. Request fields built (`CreateCertificateRequestBuilder.Build`, `:156-233`):
+   - `parent` = `CaPoolName(project, location, pool)` (`:160,220`);
+   - `certificate_id` = new GUID (`:221`);
+   - `issuing_certificate_authority_id` = `CAId` only if non-empty (`:225-229`);
+   - `certificate.lifetime` = `CertificateLifetimeDays` days (`:206`);
+   - `certificate.certificate_template` = full template resource name if a template other than `Default` (`:211-216`);
+   - `certificate.config.subject_config.subject` = `SubjectParser.ParseFromString(subject)` only if the Gateway subject is non-empty (`:165-171`; parser details in 12 D7);
+   - `certificate.config.subject_config.subject_alt_name` = `SubjectAltNamesParser.ParseFromTypedDictionary(san)` only if any SAN list is non-empty (`:173-179`, 12 D8);
+   - `certificate.config.public_key` = `{ format = PEM, key = UTF-8 bytes of the CSR text as the Gateway sent it }` (`:181-192`). The CSR is placed in `public_key`, not in `Certificate.pem_csr`; whether GCP reads the public key out of a CSR there is **UNVERIFIED** (the README says the CSR is only used for proof of possession, `README.md:282-284`; Q7);
+   - `certificate.config.x509_config.additional_extensions` = extensions from `ExtensionData-*` (`:194-201`); `x509_config` is otherwise empty (key usage and EKU come from the template or CA).
+5. Outcomes:
+
+| Outcome | Returned to the Gateway | Line |
+|---|---|---|
+| Issued | `EnrollmentResult { CARequestID = certificate id, Certificate = certificate.PemCertificate (leaf only, PEM with headers), Status = GENERATED (40), StatusMessage = "Certificate with ID {certificate.CertificateName} has been issued" }`. The message prints the full resource name, not the bare id. `PemCertificateChain` is dropped | `:546-552` |
+| `RpcException` | `Status = FAILED (11)`, `StatusMessage = "RPC Error: {rpcEx.Status.Detail}"` (detail only; the status code is not in the message); logged at Error with the exception | `:554-562` |
+| `OperationCanceledException` | `Status = CANCELLED (100)`, "Certificate enrollment was canceled." (practically unreachable because the token is `None`; also gRPC cancellation may surface as `RpcException`, UNVERIFIED) | `:563-571` |
+| any other `Exception` (bad subject parse, `TimeSpan` overflow, client disabled, `ArgumentException` from resource names) | `Status = FAILED (11)`, `StatusMessage = "Unexpected error: {ex.Message}"`; inner exceptions are not in the message; logged at Error with the exception | `:572-580` |
+| builder step failure (`WithRequestFormat`, `WithEnrollmentProductInfo` with null `productInfo`, `WithSans`) | **thrown** from the plugin | `GCPCASCAPlugin.cs:180-189` |
+| null `Client` | **thrown** `NullReferenceException` | `:194` |
+
+No pending state is ever returned. No CSR validation, key-strength check, signature check or CSR parsing is done; the CSR is never parsed by the plugin. Subject and SANs come from the Gateway parameters, never from the CSR.
+
+### 6.6 Renew and reissue (no separate code)
+
+`Enroll` receives `EnrollmentType` (values: `New=1, Renew=2, Reissue=3, AlternateSSL=4, RenewOrReissue=5`, read from `Keyfactor.AnyGateway.IAnyCAPlugin.dll` by reflection). The type is used **only in the flow name** (`GCPCASCAPlugin.cs:178`) and passed to a no-op builder method (`CreateCertificateRequestBuilder.cs:104-109`). Every kind creates a **new** GCP certificate with a new GUID from the new CSR; the previous certificate is not looked up, not linked and not revoked. The Gateway's prior-certificate parameters are ignored. There is no separate validate step.
+
+### 6.7 The renew-or-reissue decision
+
+Does not exist. `RenewOrReissue (5)` is treated exactly as New. Covered by 12 D4.
+
+### 6.8 Get single record (`GetSingleRecord`, `GCPCASCAPlugin.cs:162-173`; client `GCPCASClient.cs:349-366`)
+
+Flow `GetSingleRecord({caRequestID ?? "null"})`; one step `DownloadCertificate` (detail `caRequestID=...`). One CA call: `GetCertificate(name = .../caPools/{pool}/certificates/{id})` (`:357-362`), no token. The result is converted by `AnyCAPluginCertificateFromGCPCertificate` (`:368-412`):
+
+| Field | Value |
+|---|---|
+| `CARequestID` | `certificate.CertificateName.CertificateId` |
+| `Certificate` | `certificate.PemCertificate` (PEM with headers, leaf only) |
+| `Status` | `GENERATED (40)`, or `REVOKED (50)` when `RevocationDetails != null` |
+| `ProductID` | template id from `CertificateTemplateAsCertificateTemplateName`, or `Default` when it is null |
+| `RevocationDate` | `RevocationDetails.RevocationTime.ToDateTime()` when revoked |
+| `RevocationReason` | `(int)RevocationDetails.RevocationState` (raw GCP enum number) when revoked |
+
+Failures: **not found and every other `RpcException` are thrown** (no `null` return, no business error). A null `Client` throws `NullReferenceException` (`:169`). It does not check the certificate was issued by the configured `CAId`.
+
+### 6.9 Revoke (`Revoke`, `GCPCASCAPlugin.cs:200-210`; client `GCPCASClient.cs:593-608`)
+
+No flow. Calls `Client.RevokeCertificate(caRequestID, (RevocationReason)revocationReason)` (`:207`). One CA call: `RevokeCertificate(name = .../certificates/{id}, reason)` (`GCPCASClient.cs:601-607`), no token. No read before, no read after, `hexSerialNumber` is unused. Returns `(int)EndEntityStatus.REVOKED` = **50** on success (`:209`). Every failure is thrown: `RpcException` (already revoked, not found, permission, invalid reason) or `NullReferenceException`/`Exception("GCPCASClient is disabled")`. There is no idempotence. Reason mapping: section 8.
+
+### 6.10 Synchronize (`GCPCASCAPlugin.cs:113-160`; client `GCPCASClient.cs:226-336`)
+
+Flow name `Synchronize-Full` or `Synchronize-Incremental` chosen from `fullSync` (`:116-117`).
+
+1. `blockingBuffer == null` -> flow fail step `ValidateBuffer`, `ArgumentNullException` (`:120-124`).
+2. `fullSync && lastSync != null` -> log "Performing a full CA synchronization", `lastSync = null`, step `DetermineFilter` "Full sync - clearing date filter" (`:126-131`). Otherwise log "Performing an incremental CA synchronization - downloading certificates issued after {lastSync}" and step "Incremental - issuedAfter=..." (`:132-136`). **A first full sync (`fullSync == true`, `lastSync == null`) takes the `else` branch and logs the incremental wording with an empty date** (12 D12).
+3. Step `DownloadAllIssuedCertificates` -> `Client.DownloadAllIssuedCertificates(buffer, token, lastSync)` (`:141-144`), then step `Synchronized` "{n} certificate(s)" (`:145`).
+4. Catch `OperationCanceledException` -> flow fail "Cancelled", rethrow (`:148-152`). Catch `Exception` -> flow fail "SyncError", log Error `"GCP CAS Synchronize task failed: {message}"`, rethrow (`:153-158`). Nothing is returned to the Gateway; failure is a thrown exception.
+
+Client download (`GCPCASClient.cs:226-336`), in order:
+
+1. `EnsureClientIsEnabled` (`:229`); null buffer -> `ArgumentNullException` (`:231-236`). **These and everything up to `:268` run before the `try/finally`, so a throw there never calls `CompleteAdding()`** (12 D6).
+2. `ListCertificatesRequest { Parent = pool }` (`:240-243`). Page size not set (server default). If `CAId` is set, a **client-side** filter by issuing CA id is armed (`:245-250`).
+3. If `issuedAfter != null`: `Filter = "update_time >= {Timestamp}"` where the timestamp is `Timestamp.FromDateTime(issuedAfter.ToUniversalTime())` (`:252-257`). Probed: `Timestamp.ToString()` renders `"2026-01-02T03:04:05Z"` including the double quotes, which is what ends up in the filter string. So the filter selects by **update time, not issue time**, inclusive, with no overlap margin. Whether GCP accepts that filter syntax as written is only exercised by the integration test `DownloadAllCertificatesAfter` (skipped here), so it is UNVERIFIED in this stage.
+4. `CallSettings.FromCancellationToken(token)` is the only call setting (`:260`); `ListCertificatesAsync(request, settings)` (`:263`); iterate pages with `AsRawResponses()` (`:271`).
+5. Per page: a null `Certificates` list is skipped with a warning (`:273-277`; protobuf lists are never null, so dead code). Per certificate:
+   - if `CAId` filter: `CertificateAuthorityName.Parse(certificate.IssuerCertificateAuthority)`; id differs -> Trace and skip (`:281-289`). A parse failure throws (not skipped) and aborts the whole sync via the generic catch (`:323`);
+   - convert to `AnyCAPluginCertificate` (`:290`, 6.8), which also runs `LogCertificateContentDiagnostics` (parses the PEM, logs thumbprint/serial/subject at Debug, never throws, `:421-449`);
+   - **sync skip guard** (below);
+   - `certificatesBuffer.Add(...)`, count, Debug log (`:304-306`).
+6. Catch `RpcException` ResourceExhausted -> log Error, rethrow (`:313-317`); `OperationCanceledException` -> warning, rethrow (`:318-322`); `Exception` -> Error, rethrow (`:323-327`). `finally`: `CompleteAdding()` (`:330`), Debug log of `certificatesBuffer.Count` (which may already be drained by the Gateway, so unreliable, `:331`), Information log `[SYNC-DIAG] Handed {n} ... skipped {k} ...` (`:332`).
+7. Returns the number of certificates added (not including skipped, `:335`).
+
+**Sync skip guard (must keep behaving exactly; its tests must pass unchanged).**
+
+- Entry: `GatewayCanParseSubject(pluginCertificate.Certificate, out subject, out skipReason)` (`GCPCASClient.cs:297`, definition `:472-488`).
+  1. `X509Certificate2.CreateFromPem(pem)`; on **any** exception (empty PEM, bad PEM) the guard returns `false` with `failureReason = ex.Message` and `subject = null` (`:476-485`). So a certificate with unreadable PEM is skipped too.
+  2. `subject = netCert.Subject` (.NET RFC 4514-style string).
+  3. `SubjectSurvivesGatewayRoundTrip(subject, out failureReason)` (`:487`).
+- `internal static bool SubjectSurvivesGatewayRoundTrip(string dotNetSubject, out string failureReason)` (`:499-512`): `failureReason = null`; `_ = new Org.BouncyCastle.Asn1.X509.X509Name(true, dotNetSubject)`; return `true`; `catch (Exception ex)` -> `failureReason = ex.Message`, return `false`. The `true` argument is BouncyCastle's `reverse` flag. Library version: `BouncyCastle.Cryptography` 2.6.2 (`GCPCAS.csproj:16`).
+- Probed with 2.6.2: `X509Name(true, "")` returns without throwing (empty subject survives); `X509Name(true, null)` throws `ArgumentNullException` (not reachable: `Subject` is never null); `"CN=a, b"` throws `ArgumentException: badly formatted directory string`.
+- On `false`: `skippedCertificates++`, **Error** log `"[SYNC-SKIP] Skipping certificate {id} - its subject would fail the AnyCA Gateway X509Name parse and abort the sync. Subject='{subject}', reason: {reason}"` (`:299-301`), `continue`. The skipped certificate is never given to the Gateway; its status can never be updated there (12 D14).
+- Tests that pin it (all unchanged-must-pass): `SubjectGuardTests.cs:35-70` (10 rows), `:72-87`, `:89-97`; `SyncSkipContinuationTests.cs:38-61`, `:71-124`. What they require of the code (do not change these shapes): the internal static `GCPCASClient.SubjectSurvivesGatewayRoundTrip(string, out string)`; the internal constructor `GCPCASClient(CertificateAuthorityServiceClient client, string projectId, string locationId, string caPool, string caId = "")` (`GCPCASClient.cs:94`; **note the order project, location, pool, which differs from the public constructor's location, project, pool, caPool**); `InternalsVisibleTo GCPCAS.Tests`; `DownloadAllIssuedCertificates(buffer, CancellationToken, DateTime? = null)` returning `Task<int>`; `ListCertificatesAsync(request, callSettings)` being the method called on the Google client (the fake overrides exactly that, `SyncSkipContinuationTests.cs:167-169`) and `AsRawResponses()` being what is enumerated (`:178`); the buffer being completed in `finally`; ids reported unchanged and in order; the empty `caId` meaning no client-side CA filter.
+
+### 6.11 Other plugin methods
+
+- `GetCAConnectorAnnotations`, `GetTemplateParameterAnnotations`: return the dictionaries in 2 and 3 (`GCPCASCAPlugin.cs:61-73`).
+- `GetProductIds`: section 4.
+
+---
+
+## 7. Status words the CA returns and the Gateway status they become
+
+GCP returns no status word per certificate. The plugin derives the status from one field (`GCPCASClient.cs:381-391`):
+
+| GCP signal | Gateway status (`EndEntityStatus`, values read from `Keyfactor.PKI.dll`) |
+|---|---|
+| `RevocationDetails == null` | `GENERATED` = 40 |
+| `RevocationDetails != null` | `REVOKED` = 50, with `RevocationDate` and `RevocationReason = (int)RevocationState` |
+| `CreateCertificate` succeeded | `GENERATED` = 40 (`:550`) |
+| enrollment `RpcException` / other exception | `FAILED` = 11 (`:559,575`) |
+| enrollment cancelled | `CANCELLED` = 100 (`:567`) |
+| revoke succeeded | `REVOKED` = 50 (`GCPCASCAPlugin.cs:209`) |
+
+There is no status-word table and no unknown word. Expiry is not a status here (an expired certificate stays `GENERATED`). `NEW`, `INPROCESS`, `EXTERNALVALIDATION (90)` and the others are never used. The numeric values of the full enum: NEW 10, FAILED 11, INITIALIZED 20, INPROCESS 30, GENERATED 40, REVOKED 50, HISTORICAL 60, KEYRECOVERY 70, WAITINGFORADDAPPROVAL 80, EXTERNALVALIDATION 90, CANCELLED 100.
+
+---
+
+## 8. Revocation reasons
+
+`Revoke` casts the Gateway `uint` straight to the GCP enum: `(RevocationReason)revocationReason` (`GCPCASCAPlugin.cs:207`; the comment at `:205-206` claims the same mapping as `EndEntityStatus`, which is not what is being cast). No range check, no table, no fallback. GCP enum values (read from `Google.Cloud.Security.PrivateCA.V1.dll` 3.9.0): Unspecified 0, KeyCompromise 1, CertificateAuthorityCompromise 2, AffiliationChanged 3, Superseded 4, CessationOfOperation 5, CertificateHold 6, PrivilegeWithdrawn 7, AttributeAuthorityCompromise 8.
+
+| Gateway reason (RFC 5280 CRLReason, as the toolkit documents it) | Sent to GCP as | Note |
+|---|---|---|
+| 0 unspecified | 0 Unspecified | |
+| 1 keyCompromise | 1 KeyCompromise | |
+| 2 cACompromise | 2 CertificateAuthorityCompromise | |
+| 3 affiliationChanged | 3 AffiliationChanged | |
+| 4 superseded | 4 Superseded | |
+| 5 cessationOfOperation | 5 CessationOfOperation | the integration test relies on this (`GCPCAS.Tests/GCPCASClient.cs:136,146`) |
+| 6 certificateHold | 6 CertificateHold | |
+| 7 (unused in RFC 5280) | 7 PrivilegeWithdrawn | |
+| 8 removeFromCRL | 8 **AttributeAuthorityCompromise** | different meaning |
+| 9 privilegeWithdrawn | 9, no such member | numeric value reaches GCP, outcome UNVERIFIED (likely `RpcException` InvalidArgument) |
+| 10 aACompromise | 10, no such member | same |
+| any larger value | same number; values above `Int32.MaxValue` wrap negative | same |
+
+The RFC column is from the toolkit's description ("RFC 5280 CRLReason codes, as the Gateway passes them to Revoke", `Keyfactor.CAPlugin.Toolkit.Pki.RevocationReason`) and my knowledge of RFC 5280; which of these Command actually offers is UNVERIFIED. On the read side sync reports the raw GCP number (`GCPCASClient.cs:390`), so numbers 7 and 8 mean different things in each direction.
+
+---
+
+## 9. gRPC client (the toolkit `Http` package is not applicable)
+
+### 9.1 Construction (`GCPCASClient.cs:63-87`)
+
+- `new CertificateAuthorityServiceClientBuilder()` (`:74`). If `ServiceAccountKey` is non-empty: `builder.JsonCredentials = serviceAccountKey` (`:75-79`); otherwise Application Default Credentials (`:80-83`). `builder.Build()` once (`:85`). One client per configuration parse; a new one per `ValidateCAConnectionInfo`; old ones are not disposed (the generated client has no disposal API in the code used).
+- `JsonCredentials` is documented only as "The credentials to use as a JSON string" (Gax.Grpc 4.8.0 XML). The plugin does **not** check which credential type the JSON declares; whether Google accepts `external_account` or `authorized_user` documents here is Inferred from the library's general behaviour, UNVERIFIED in this stage (12 D16).
+- Endpoint, scopes, quota project, universe domain, channel options: library defaults; the plugin sets none. Which gRPC transport (`Grpc.Net.Client` vs another) the library picks at run time is UNVERIFIED (`Grpc.Net.Client` 2.60.0 is present as a transitive dependency).
+- The plugin has no proxy, TLS or timeout settings of its own.
+
+### 9.2 Retries and timeouts (what the Google SDK does by default, from its XML documentation)
+
+Source: `Google.Cloud.Security.PrivateCA.V1` 3.9.0 XML, `CertificateAuthorityServiceSettings.<Call>Settings`. The plugin never passes `CallSettings` with retry or expiration, so these are in force. For every call the plugin makes, the documentation lists the same policy:
+
+| Plugin call (SDK method) | Plugin line | SDK default retry (documented) |
+|---|---|---|
+| `GetCaPoolAsync` | `GCPCASClient.cs:172` | initial delay 100 ms, multiplier 1.3, max delay 60000 ms, **maximum attempts: Unlimited**, retry on `Unknown`, `Unavailable`, `DeadlineExceeded`; **Timeout 60 seconds** |
+| `GetCertificateAuthorityAsync` | `:188` | same |
+| `ListCertificatesAsync` | `:263` | same |
+| `GetCertificateAsync` | `:362` | same |
+| `CreateCertificateAsync` | `:539` | same (**including the create**) |
+| `RevokeCertificateAsync` | `:607` | same (**including the revoke**) |
+| `ListCertificateTemplates` (sync) | `:625` | same |
+
+UNVERIFIED: whether "Timeout: 60 seconds" is per attempt or a total deadline across retries (the `Expiration` semantics are not stated in the settings text); how a `CallSettings.FromCancellationToken(token)` passed at `:260` and `:539` merges with these defaults (expected to keep them, not confirmed). Because `Unknown` is retried and attempts are unlimited, a create whose response is lost can be re-sent with the **same** `certificate_id` (the id is fixed when the request is built, `CreateCertificateRequestBuilder.cs:221`); the second attempt would then probably get `AlreadyExists` (not retried), and the plugin reports Failed although GCP issued the certificate (Inferred, 12 D15).
+
+The plugin's own error handling of retries: none. `ResourceExhausted` during sync is only logged (`GCPCASClient.cs:313-317`).
+
+### 9.3 Cancellation
+
+Only two calls get a token: sync list (`:260`, the Gateway's token) and create (`:539`, `CancellationToken.None` from the plugin). `ValidateConnection`, `DownloadCertificate`, `RevokeCertificate`, `GetTemplates` take none.
+
+### 9.4 Paging
+
+List certificates and list templates use the SDK's `PagedAsyncEnumerable` / `PagedEnumerable` and `AsRawResponses()`; the SDK passes the page token from one response to the next request. Page size is never set. `GetTemplates` iterates synchronously (`:625-640`).
+
+### 9.5 Blocking calls
+
+`GetTemplates` is synchronous end to end (`:625,631`), reached from `GetProductIds` (`GCPCASCAPlugin.cs:79`). No `.Result`, `.Wait()` or `GetAwaiter().GetResult()` exists in `GCPCAS/`. They do exist in tests (`GCPCAS.Tests/GCPCASClient.cs:68,86,117,126,136,139`).
+
+### 9.6 What is logged at each level
+
+| Level | Content (examples) |
+|---|---|
+| Information | `Performing a full / an incremental CA synchronization ...` (`GCPCASCAPlugin.cs:128,134`); `[SYNC-DIAG] Handed N ... skipped K` (`GCPCASClient.cs:332`) |
+| Warning | disabled configuration (`:227,87`); null page (`:275`); cancelled download (`:320`); enrollment cancelled (`:565`); `[SYNC-DIAG] ... PemCertificate is NULL or EMPTY` / `FAILED to parse` (`:427,447`); `GCPCASClient client is disabled - throwing` (`:653`) |
+| Error | `[SYNC-SKIP] ... Subject='...'` (`:300`); tier/state errors (`:177,195,202`); `RPC Exception while creating certificate` with exception (`:556`); `Unexpected error during certificate enrollment` with exception (`:574`); `Rate limit exceeded` (`:315`); `Unexpected error while fetching certificates` (`:325`); `GCP CAS Synchronize task failed` (`GCPCASCAPlugin.cs:156`); `Error processing extension {oid}: {message}` (`CreateCertificateRequestBuilder.cs:259`) |
+| Debug | project, location, pool, CA ids (`GCPCASClient.cs:67`); per-certificate lines incl. thumbprint, serial, subject, dates (`:439-443`); template names (`:635`) |
+| Trace | every request and response body (section 10); flow diagrams; `Next Page Token` |
+
+---
+
+## 10. Logging that could contain a secret, a CSR or a request body
+
+All of these are `LogTrace` unless stated. None is redacted; the plugin does not use `Redactor`.
+
+| Where | What is logged | Risk |
+|---|---|---|
+| `GCPCASClient.cs:536` | `Request Json {JsonConvert.SerializeObject(request)}`: the whole `CreateCertificateRequest`, i.e. the **CSR bytes** (`public_key.key`), parsed subject, SANs, extension values, template, certificate id | CSR, personal data in subject/SANs |
+| `GCPCASClient.cs:543` | `Response Json {JsonConvert.SerializeObject(certificate)}`: the issued certificate (public) and its metadata | public data, personal data in subject |
+| `CreateCertificateRequestBuilder.cs:183` | `Putting Csr in public key {_csrString}`: **raw CSR text** | CSR |
+| `:191` | serialized `PublicKey` (the CSR again) | CSR |
+| `:149`, `:167` | subject string | personal data |
+| `:169`, `:177` | parsed subject and parsed SANs as JSON | personal data |
+| `:133`, `:138` | SAN type and every value | personal data |
+| `:87` | `Loggin oid and value {oid} {base64Value}`: every extension value | request content |
+| `:199`, `:209`, `:215` | serialized extensions and the whole `Certificate` message (including config and public key) | CSR, request content |
+| `GCPCASCAPlugin.cs:189` | flow step detail `subject='{subject}', sanCount=N`, rendered at Trace by `FlowLogger.Dispose` (`FlowLogger.cs:191,242`) | personal data |
+| `GCPCASClient.cs:300` | **Error level**: `Subject='{subject}'` of a skipped certificate | personal data at Error level |
+| `GCPCASClient.cs:439-443` | Debug: thumbprint, serial, subject, validity per certificate; `:432` Trace: first 40 characters of the PEM | certificate data (public), subject personal data |
+| `GCPCASClient.cs:556,574` | `LogError(exception, ...)`: an `RpcException` message and status detail | content depends on GCP error text, UNVERIFIED |
+
+**`ServiceAccountKey`**: I found **no path that logs the key**. Evidence: the configuration trace lines list only five fields (`GCPCASCAPlugin.cs:219-223`); the client constructor logs location, project, pool, CA id (`GCPCASClient.cs:67`) and the fixed text "Using provided service account key JSON ..." (`:77`); nothing serializes `_config`; the raw JSON string `rawData` (`GCPCASCAPlugin.cs:216`) is a local never logged. Probed: a `JsonException` from the same deserialization pattern reports only the JSON path and position, not the value. **Remaining unverified exposure:** the exception text that `builder.Build()` (`GCPCASClient.cs:85`) throws for malformed key JSON, and whether the Gateway itself logs `CAConnectionData`. The key sits in `_config.ServiceAccountKey` for the life of the plugin instance.
+
+Toolkit rule 7 consequence: every line above that carries a CSR or request must be replaced (`Redactor.Csr`, `Redactor.LogSafe`) when the code is touched.
+
+---
+
+## 11. Tests
+
+### 11.1 Projects and count
+
+One project, `GCPCAS.Tests` (net8.0, xunit 2.5.3). **18 tests: 14 run and pass, 4 skipped** (command output in section 0).
+
+| Class (file) | Tests | Runs here? | What it covers |
+|---|---|---|---|
+| `SubjectGuardTests` (`GCPCAS.Tests/SubjectGuardTests.cs`) | 1 theory with **10** `InlineData` rows (`:35-70`) + 2 facts (`:72`, `:89`) = 12 | yes | `GCPCASClient.SubjectSurvivesGatewayRoundTrip`: accepts plain, multi-RDN, doubled and quadrupled trailing backslashes, `\b`, `\,`; rejects one dangling backslash, `\,` followed by an RDN, bare `CN=a,b`; two facts build a real self-signed certificate (CN `shape1.lab.test\` rejected; `baseline-app-01.lab.test` accepted) |
+| `SyncSkipContinuationTests` (`GCPCAS.Tests/SyncSkipContinuationTests.cs`) | 2 facts (`:38`, `:71`) | yes | `DownloadAllIssuedCertificates` over a fake Google client: bad-subject certificate skipped, loop continues across pages, 4 buffered in order, `IsAddingCompleted`; the ticket fixture of 9 certificates (shape1..4 + baselines): exactly 8 buffered, only `shape1` skipped |
+| `ClientTests` (`GCPCAS.Tests/GCPCASClient.cs`) | 4 `[IntegrationTestingFact]` | **skipped** (`IntegrationTestingFact.cs:31-34`) | against a real GCP CA: `GetTemplates` non-empty (`:40`), download all (`:56`), download after a date (`:72`), enroll with `Default` and lifetime "200", read back and compare, revoke with `CessationOfOperation`, read back and assert `REVOKED` and reason 5 (`:90-149`) |
+
+### 11.2 How the CA is faked
+
+Only the list call, and only in `SyncSkipContinuationTests`: `FakeCasClient : CertificateAuthorityServiceClient` overrides `ListCertificatesAsync(request, callSettings)` to return a `FakePagedAsyncEnumerable` that yields hand-built `ListCertificatesResponse` pages through `AsRawResponses()` (`:161-198`). Certificates are self-signed with `CertificateRequest.CreateSelfSigned` (`:152-159`) and placed in `PemCertificate`; `CertificateName` is set, nothing else (no template, no issuer, no revocation). The fake is created with `caId` empty so the client-side CA filter is not exercised. Existing pre-written pragma: `#pragma warning disable CS1998` at `:177` and restore at `:197`, in a test file (AGENTS rule 5 forbids adding new ones; this one predates the migration, flagged for the owner, Q15).
+
+### 11.3 NOT covered (candidates for characterization tests in the next stage)
+
+- **Plugin class `GCPCASCAPlugin`: no test at all** (the injectable constructor at `GCPCASCAPlugin.cs:46` has no user): Initialize, config binding (case, bool string, missing `Enabled`, missing required fields, disabled path), ValidateCAConnectionInfo (live replacement of `_config`/`Client`), Ping, ValidateProductInfo, GetProductIds, annotations (names, types, defaults, hidden flag), the disabled-client NRE paths, Synchronize wrapper (flow, full vs incremental, log wording), GetSingleRecord, Enroll wrapper, Revoke wrapper.
+- **`CreateCertificateRequestBuilder`**: nothing: default lifetime 365 vs zero on malformed value, template vs `Default`, extension parsing (`ExtensionData-<oid>`, SAN OID skipped, bad base64 dropped), unsupported request format, certificate id and `CertificateTemplate` path, issuing CA id, `public_key` carrying the CSR, `Build` output shape.
+- **`SubjectParser`**: nothing: commas in values, `=` in values, quoting and escapes, case of keys, unknown RDN types, duplicates, whitespace.
+- **`SubjectAltNamesParser`**: nothing: type-name matching (incl. the `ip` substring), unknown types dropped, empty values, `ParseFromDnsList` (unused).
+- **Revoke**: the cast of each reason 0..10 and above, error propagation, return value; client `RevokeCertificate` request shape.
+- **Enroll** (client): result mapping for issued, `RpcException`, cancelled, other exception; message texts; what a null client does.
+- **Validate** (client `ValidateConnection`): pool tier branch, CA branch, state, tier, error messages.
+- **Product listing** (`GetTemplates`): paging, `Default` appended, empty list.
+- **Sync**: the client-side `CAId` filter (including malformed `IssuerCertificateAuthority`), the `update_time` filter string, `issuedAfter` kinds, `RevocationDetails` mapping (status, date, reason), `ProductID` from template or `Default`, throws before the `try` leaving the buffer open, `ResourceExhausted` path, cancellation path, `numberOfCertificates` return value, empty PEM and unparseable PEM branches of `GatewayCanParseSubject`.
+- `DownloadCertificate`: conversion of a single record, error propagation.
+- The `FlowLogger` class.
+- Anything that needs the real service (all four integration tests): never runs in this environment, so nothing in this baseline has been run against a real GCP CA.
+
+---
+
+## 12. Defects and risks (listed, not fixed)
+
+Evidence is file:line; "Confirmed" read in code, "Probed" executed in a throw-away program, "Inferred" reasoned only.
+
+### 12.1 The eleven suspects raised for this stage
+
+| # | Verdict | Evidence |
+|---|---|---|
+| S1 | **Confirmed (Probed)**. A non-numeric, empty or null `CertificateLifetimeDays` sets the lifetime to **0 days** instead of keeping 365 | `CreateCertificateRequestBuilder.cs:72` (`int.TryParse(..., out _certificateLifetimeDays)`); default at `:39`; use at `:206`. `int.TryParse("abc"/null/"")` leaves the out value at 0. What GCP does with a zero lifetime is UNVERIFIED. `ValidateProductInfo` cannot catch it (`GCPCASCAPlugin.cs:108`). **Owner decision: to be fixed (section 14)** |
+| S2 | **Confirmed** | `ValidateCAConnectionInfo` -> `GCPCASClientFromCAConnectionData` overwrites `_config` (`GCPCASCAPlugin.cs:217`) and builds and assigns a new `Client` (`:251`) before `Ping` (`:101`). A failed validation leaves the plugin running on the unvalidated configuration. A disabled `connectionInfo` returns early after `_config` was replaced (`:225-230`), so `_config.Enabled` is false while an old enabled `Client` remains in use by the other operations |
+| S3 | **Partly refuted.** A disabled configuration builds no client: `GetProductIds` (`:79`), `GetSingleRecord` (`:169`), `Revoke` (`:207`) and `Synchronize` (`:143`) throw `NullReferenceException`. But **`Enroll` also throws `NullReferenceException`** (`:194`): the plugin dereferences `Client` outside the client's try/catch, so no Failed result is returned. A Failed `"Unexpected error: GCPCASClient is disabled"` is only possible when a client object exists but is disabled, and in production that state is unreachable because the `Disable()` call is dead code (`:258-260`). `Ping` is the only operation that checks `_config.Enabled` (`:85`). Also: after a disabled re-validation (S2) an old client keeps working, so "disabled" is not enforced |
+| S4 | **Confirmed** | `WithEnrollmentType` is empty (`CreateCertificateRequestBuilder.cs:104-109`); the type only names the flow (`GCPCASCAPlugin.cs:178`). Renew, reissue, renew-or-reissue and alternate-SSL all create a new certificate. Prior certificate not revoked or linked |
+| S5 | **Confirmed** | `GCPCASCAPlugin.cs:194` `Client.Enroll(ccrBuilder, CancellationToken.None)`; `Enroll` has no token parameter in `IAnyCAPlugin` (signature `:175`), so the Gateway cannot cancel. The client's `OperationCanceledException` handler is then unreachable (`GCPCASClient.cs:563-571`) |
+| S6 | **Confirmed** | `(RevocationReason)revocationReason` (`GCPCASCAPlugin.cs:207`): no range check, no map; section 8 for the table incl. 8 meaning a different thing |
+| S7 | **Confirmed** | `SubjectParser.cs:30` splits on every `,` (escaped commas and quoted values break: `O=Acme\, Inc` becomes organization `Acme\`); `:34-35` requires exactly one `=` (a value containing `=` is dropped); `:37` keys upper-cased; only `CN, C, O, OU, L, ST, STREET, PC` are kept (`:42-71`), every other type (for example `E`, `DC`, `SERIALNUMBER`, `UID`, `T`, `S`, `SP`, `POSTALCODE`) is dropped without a log line (`:68-70`); repeated types keep only the last; empty values skipped (`:40`). The Subject-only path logs only through the builder's Trace |
+| S8 | **Confirmed, and worse than stated.** `SubjectAltNamesParser.cs:63-96` lower-cases the key and routes by `Contains`: `dns`/`dnsname`, `email`/`rfc822name`, `uri`/`uniformresourceidentifier`, `ip`/`ipaddress`. Any other type is dropped with no log (e.g. `othername`, `upn`, `directoryname`, `registeredid`). **A type name that contains "ip" is treated as an IP address: `userPrincipalName` contains "ip"** (Probed: `"userprincipalname".Contains("ip") == true`; also `description`), so such values would be sent to GCP as IP addresses and refused (Inferred). Check order matters: `dns` is tested first. Values are not validated. The Gateway's actual SAN key spellings are UNVERIFIED (Q17) |
+| S9 | **Confirmed** | any key starting with `ExtensionData` becomes an extension (`CreateCertificateRequestBuilder.cs:82-97`); parse failures log at Error and skip (`:257-261`); never reported to the requester or Gateway; never critical (`:248-255`); `ExtensionData` with no dash makes the whole key the OID, which fails to parse and is dropped. OIDs with an arc above `Int32.MaxValue` cannot be sent |
+| S10 | **Confirmed for CSR and request content; no direct path found for `ServiceAccountKey`.** See section 10: `GCPCASClient.cs:536,543`; builder `:87,133,149,167,169,177,183,191,199,209,215`. Remaining unverified exposure for the key: `builder.Build()` exception text and Gateway-side logging of `CAConnectionData` |
+| S11 | **Confirmed (Probed).** `System.Text.Json` rejects `"false"`/`"true"` strings for `bool Enabled` with `JsonException` (`GCPCASCAPlugin.cs:217`); property names are case-sensitive (`enabled` does not bind); a missing `Enabled` binds `false`. The failure refuses the whole configuration at Initialize or validate rather than defaulting. How the Gateway actually delivers the value (JSON boolean or text) is UNVERIFIED |
+
+### 12.2 Other defects and risks found (D-numbers are referenced elsewhere in this file)
+
+| ID | Defect | Evidence |
+|---|---|---|
+| D1 | = S1 | |
+| D2 | = S2 | |
+| D3 | = S3 | |
+| D4 | = S4 | |
+| D5 | = S5 | |
+| D6 | **Sync can leave the Gateway buffer open.** `CompleteAdding()` only runs in the `finally` that starts at `GCPCASClient.cs:269`; `EnsureClientIsEnabled` (`:229`), the null-buffer check (`:231`), and request set-up (`:240-263`) are outside it, and a null `Client` throws in the plugin (`GCPCASCAPlugin.cs:143`) without reaching the client. The toolkit documentation states "a producer that throws without completing it leaves the Gateway hanging" (`SyncBuffer`, preview.12) | |
+| D7 | = S7 | |
+| D8 | **`CAId` filter is client-side and brittle.** The whole pool is listed (`:240-243`) and certificates of other CAs are skipped one by one (`:281-289`). `CertificateAuthorityName.Parse(certificate.IssuerCertificateAuthority)` (`:283`) throws for an empty or malformed issuer, aborting the whole sync (not a per-record skip). A wrong `CAId` yields zero certificates silently. The skipped count is not in the Information summary (`:332`) | |
+| D9 | = S9 | |
+| D10 | = S10 | |
+| D11 | = S11, plus `Enabled` default disagreement (annotation `true`, bound `false`): a stored record that lacks the key (for example one saved before the flag existed in 1.2.0, CHANGELOG `:14-15`) is read as disabled | `GCPCASCAPluginConfig.cs:45,90` |
+| D12 | **Sync log wording.** On a first full sync (`fullSync == true`, `lastSync == null`) the code falls into the `else` and logs "Performing an incremental CA synchronization - downloading certificates issued after " with an empty date, and the flow step says "Incremental - issuedAfter=(null)". The behaviour (no filter) is right, the words are wrong. Same wording for `fullSync == false` and null `lastSync`, which is also effectively a full read. The flow name `Synchronize-Full` is chosen separately (`:116`) | `GCPCASCAPlugin.cs:126-136` |
+| D13 | **Request id is only the GCP certificate id**; it does not record project, location, pool or CA. Changing those settings re-points every stored id, and an id from another CA in the pool is readable and revocable. Neither `DownloadCertificate` nor `RevokeCertificate` checks `IssuerCertificateAuthority` against `CAId` | `GCPCASClient.cs:357-362,601-607` |
+| D14 | **Skipped certificates are invisible forever.** A certificate whose subject fails the guard is never given to the Gateway, so a later revocation of it is never synced; also an unparseable PEM is skipped as "subject" failure with `Subject=''`. The guard is a plugin-side copy of Gateway behaviour whose equivalence depends on the pinned library version (comment `GCPCAS.csproj:13-15`), UNVERIFIED here | `GCPCASClient.cs:297-302,472-488` |
+| D15 | **Retry of a create can turn a success into a Failed result** (Inferred): unlimited retries of `Unknown`/`Unavailable`/`DeadlineExceeded` with a fixed `certificate_id`; a re-sent create after a lost response would return `AlreadyExists`, reported as Failed (`GCPCASClient.cs:554-562`) while GCP holds the certificate, which is then only picked up by a later sync (under its GUID) | `CreateCertificateRequestBuilder.cs:221`, section 9.2 |
+| D16 | **`ServiceAccountKey` accepts any Google credential JSON type** with no check of its `type`; an `external_account` or similar file can make the host contact other endpoints. Inferred from the library's general design; UNVERIFIED in this stage. Operator-entered data, so the exposure is limited to who may edit CA records. Flag per the organisation's security directive | `GCPCASClient.cs:75-79` |
+| D17 | A GCP template whose id is `Default` is listed twice and always means "no template" | `GCPCASClient.cs:636,644`; builder `:55` |
+| D18 | `Enroll` message prints the full resource name where it says "ID" (`projects/.../certificates/<id>`); the leaf-only PEM is returned, `PemCertificateChain` is discarded; the status code of an `RpcException` is not in the message | `GCPCASClient.cs:546-552,554-562` |
+| D19 | The `Revoke` debug line is corrupted by a bad find-and-replace: `"Revoking certificate withKeyfactor.PKI.Enums.EJBCA.EndEntityStatus request ID: ..."`; the adjacent comment is wrong (the cast is to the GCP enum, not `EndEntityStatus`) | `GCPCASCAPlugin.cs:203,205-206` |
+| D20 | `Revoke` has no pre-read and no idempotence: revoking an already revoked certificate throws the gRPC error. `hexSerialNumber` is ignored (no check that the serial matches the id) | `GCPCASCAPlugin.cs:200-210` |
+| D21 | Blocking and cancellation: `GetTemplates` is synchronous (`GCPCASClient.cs:625,631`); `ValidateConnection`, `GetCertificate`, `RevokeCertificate`, template listing take no token; `Enroll` token is `None` | sections 9.3, 9.5 |
+| D22 | `ValidateCAConnectionInfo` is not `async`: a bad configuration throws synchronously instead of faulting the task; `ValidateProductInfo` cannot refuse any value; a disabled CA always validates | `GCPCASCAPlugin.cs:96-111,85-90` |
+| D23 | A throw from `builder.Build()` for missing ADC happens in `Initialize` (at Gateway start for an enabled CA); exception type and message UNVERIFIED | `GCPCASClient.cs:85` |
+| D24 | Subject and SAN personal data are written at Error level on a skip (`:300`), and at Debug for every synced certificate (`:439-443`); at Trace the CSR is written in full (section 10) | |
+| D25 | Per-certificate PEM is parsed up to twice during sync (`LogCertificateContentDiagnostics` `:400,435` and `GatewayCanParseSubject` `:297,478`); the "Fetched N certificates" Debug count reads `certificatesBuffer.Count`, which may already be drained (`:331`) | |
+| D26 | Dead code: `Client.Disable()` branch (`GCPCASCAPlugin.cs:258-260`), `IsEnabled()` (`GCPCASClient.cs:148`), `response.Certificates == null` (`:273`), `SubjectAltNamesParser.ParseFromDnsList` (unused, `:22-49`), `_certificateDataReader` (`GCPCASCAPlugin.cs:35`), `using static Google.Rpc.Context.AttributeContext.Types` (`GCPCASClient.cs:34`), unused parameter `connectionInfo` (`:104`) | |
+| D27 | `Newtonsoft.Json` is used with no package reference of its own (`GCPCASClient.cs:33`, builder `:23`); it arrives transitively at 13.0.3 | section 1.1 |
+| D28 | Incremental sync: `update_time >= lastSync` with no overlap margin and the Gateway's definition of `lastSync` (start or end of the previous run) UNVERIFIED; a certificate updated while the previous run was reading could be missed. The parameter and log say "issued after" but the filter is on update time | `GCPCASClient.cs:252-257` |
+| D29 | Documentation: README lists only `net6.0`/`net8.0`; it omits `CertificateLifetimeDays`, `ExtensionData-*`, the `Enabled` default and the pool-get permission (section 2.4) | |
+| D30 | Pre-existing `#pragma warning disable CS1998` in the test fake (`SyncSkipContinuationTests.cs:177,197`) and blocking `.Result`/`.Wait()` in the integration tests (`GCPCASClient.cs:68,86,117,126,136,139`) | |
+| D31 | Lifetime has no range check: a negative value is sent; a huge value throws `ArgumentOutOfRangeException` in `Build` (Probed) which becomes a Failed `Unexpected error: TimeSpan overflowed...` | `CreateCertificateRequestBuilder.cs:206` |
+| D32 | `GetProductIds` and the flow log `Default`-product handling is case-sensitive; templates are listed per location, not per pool or CA | section 4 |
+
+---
+
+## 13. Toolkit mapping
+
+Read only from the NuGet XML documentation, **version 0.1.0-preview.12** (preview.13 could not be restored: 401 from the Keyfactor Dev feed). Every row marked UNVERIFIED depends on preview.13 or on something the XML does not describe. Gaps in the toolkit documentation are noted as "XML silent".
+
+| Piece of the plugin | Toolkit type or member that replaces it | Gap, difference, or what the toolkit has no place for |
+|---|---|---|
+| `GCPCASCAPlugin : IAnyCAPlugin` (`GCPCASCAPlugin.cs:32`) | `CAPluginBase<TConfig>` (Gateway package) over `CaPlugin<TConfig>` (Core) | Toolkit Gateway package needs `IAnyCAPlugin` 3.3.0, `Keyfactor.PKI` 8.3.1, `Keyfactor.Logging` 1.3.0 (section 1.4); toolkit assemblies are net8.0 only (1.4). `GCPCAS/manifest.json` registration: how it is produced is outside the XML |
+| `GCPCASPluginConfig.Config` + `GetPluginAnnotations` (`GCPCASCAPluginConfig.cs:39-101`) | A class deriving `PluginConfigBase`, `[Setting]` on `LocationId`, `ProjectId`, `CAPool`, `CAId`, `ServiceAccountKey`; `SettingSchema.Annotations` for `GetCAConnectorAnnotations` | `PluginConfigBase` also brings `Enabled`, `PageSize`, `SyncFilterDays`, `ForceCompleteSync`, `IgnoreExpired`, `SyncFailureRatio`, `SyncFailureMinSample`, `TraceHttp`, `MaxExtraWorkPerSync`, `EnableExperimentalFeatures` (and `MaxPageSize`): all but `Enabled` were never offered, so `[SettingOverride(nameof(X), Remove = true)]` each (M2). `Enabled` default in the base class: XML silent. Annotation types: the toolkit emits `String`, `Bool` or `Number` (`ConfigAnnotation`, `AnnotationType`), while the plugin emits `"Boolean"` and `"Secret"` (`GCPCASCAPluginConfig.cs:91,98`); whether the Gateway needs those exact strings, and how a secret's `Hidden` and type are expressed, is UNVERIFIED (Q10) |
+| System.Text.Json binding (`GCPCASCAPlugin.cs:216-217`) | `ConfigBinder.Bind<T>` (`Lenient`, `CaseSensitiveKeys`; plugin overrides `LenientSettings`, `CaseSensitiveSettings`) | Differences (Proposed behaviour changes, not decided): toolkit matches names case-insensitively by default (old: exact case) -> override `CaseSensitiveSettings` to keep; toolkit accepts `true/false/yes/no/on/off/1/0` for a switch (old refused `"false"`); a blank value counts as not supplied; whole errors are listed together. `Required` is "not checked while the plugin is disabled", which matches `:225-242`. Old malformed-value behaviour is strict (throws), so `Lenient` is not needed |
+| `ServiceAccountKey` secret | `[Setting(Secret = true, Sources = ...)]`, `SecretResolver`, `Redactor` | Toolkit's default sources accept `env:` and `file:` references; a key value starting `env:` or `file:` would be resolved instead of used as JSON (cannot happen for real key JSON, which starts with `{`); a pasted secret logs a notice. `Sources` choice is a decision. The binder registers the secret so it is masked everywhere (XML: "registered with Redactor") |
+| Missing-field check (`:232-242`) | `Required = true` on the three settings | Message text changes from "The following required fields are missing or empty: ..." to the toolkit's `CaConfigurationException`; whitespace-only handling UNVERIFIED |
+| `Enabled` handling (`:85,225-230`) | `PluginConfigBase.Enabled`; base class check | XML: "Ping and Synchronize skip, Enroll and Revoke fail with a clear message". Old: Ping skips; Sync, Enroll, Revoke, GetProductIds throw NRE (S3). Proposed change |
+| `CertificateLifetimeDays` (`CreateCertificateRequestBuilder.cs:70-76`) | Product settings class via `ProductConfigType`, `EnrollContext.ProductSettings`, `ProductConstraints.LifetimeParameter` / `CheckLifetime`, `SettingAttribute.Min/Max`, `BindProductSettings` | The toolkit makes a bad value a business failure; owner decision is to fix S1 (section 14); what the fixed behaviour is for non-numeric input (keep 365 vs refuse) is open (Q16) |
+| `ExtensionData-<oid>` parameters (`:80-98`) | `EnrollContext.ProductParameters` ("includes names the plugin did not declare") | Toolkit has no extension concept; the plugin keeps parsing them. Whether `ProductParameters` keeps the exact key spelling and case: XML says "exactly as the Gateway sent them", but follows `CaseSensitiveSettings` ("priorcertsn is not the parameter PriorCertSN") |
+| `GetProductIds` / `Client.GetTemplates` (`:75-80`, `GCPCASClient.cs:616-647`) | `CaPlugin<TConfig>.ProductIds` ("Products (templates) this CA offers. Shown to the Gateway as product ids.") | **`ListProductIdsAsync`, `GetProductIdsAsync`, `ProductIdsCacheTime` do not appear in any preview.12 XML (searched all packages): UNVERIFIED, preview.13 only.** The toolkit checks that a product id is offered before the hooks run (XML on `ValidateProductAsync`: "runs after the base class has checked that the product id is offered") whereas the old code never did: Proposed change. Appending `Default` and listing per location stays plugin logic. Old call is blocking; the toolkit's async form (if present in preview.13) is the place to fix it |
+| `ValidateProductInfo` (`:104-111`) | `ValidateProductAsync(productId, parameters, ct)` | Old one never refuses; the toolkit hook "throw to refuse". Keep non-refusing to stay equal |
+| `Ping` / `ValidateCAConnectionInfo` (`:82-102`, `GCPCASClient.cs:162-208`) | `PingAsync(config, ct)`, `ValidateAsync(config, ct)` (XML: "Build a temporary client from config; the saved one may be older") | Fixes S2 by design. Optional `PreflightAsync` has no old equivalent. Tier/state exceptions should become `CaBusinessException` (Proposed message path change) |
+| `Enroll` (`GCPCASCAPlugin.cs:175-198`) | `EnrollNewAsync(ctx, ct)` returning `EnrollOutcome.Issued/Pending/Failed`; `CaBusinessException` for refusals | Base class parses and verifies the CSR (`CsrReader`, signature check), applies `KeyPolicy`, checks product id: all new refusals (old did none) -> `KeyPolicy` override `new KeyPolicy()` keeps "no key rule"; CSR signature verification has no switch in the XML: Proposed change. `EnrollContext.CsrText` gives the CSR "exactly as the Gateway supplied it", which is what the old code sends (`:184`). Old `FAILED` text `"RPC Error: ..."` / `"Unexpected error: ..."` becomes the toolkit's step-aware summary (XML: unexpected faults come back as FAILED with a summary) unless the hook catches `RpcException` itself and returns `EnrollOutcome.Failed` with the same text. `AppendEnrollSummary` returns true by default and appends `[operation=enroll; id=...; ...]` to the message: override to false to keep `"Certificate with ID ... has been issued"` |
+| `OperationCanceledException` -> `CANCELLED` in enrollment (`GCPCASClient.cs:563-571`) | no equivalent in the XML read | `CertStatus` mapping for cancellation not seen: UNVERIFIED. Real cancellation: the base class passes the Gateway's token if the Gateway gives one (it does not for `Enroll`, S5) |
+| `SubjectParser` (`SubjectParser.cs`) | `SubjectName.Parse` (`EnrollContext.SubjectName`): "handles escaped commas, quoted values and multi-valued RDNs by using the platform's X.500 parser rather than splitting text" | Behaviour change for any subject with escapes (old output was wrong for those). The plugin keeps the mapping from RDN types to GCP `Subject` fields and the eight-type allow-list; dropping unknown types is plugin logic the toolkit has no opinion on |
+| `SubjectAltNamesParser` (`SubjectAltNamesParser.cs`) | `SanSet` (`EnrollContext.Sans`): "normalizes DNS, IP, email and URI, removes duplicates" | Differences: old `Contains("ip")` misrouting (S8) disappears, unknown types (UPN etc.) then have no home in the old GCP mapping; duplicates removed (old kept them) |
+| `WithEnrollmentType` no-op; no renew or decision (`:104-109`) | `RenewAsync`, `ReissueAsync`, `ResolveRenewOrReissue(Async)`, `RenewalPolicy`, `Capabilities`, `EnrollContext.RequestedKind` | XML: "Without an override the request is refused"; `RenewOrReissue` "default renews when the plugin can renew, otherwise reissues, otherwise refuses"; `AlternateSSL` "handled as a new enrollment". To keep behaving as old, override `RenewAsync`/`ReissueAsync` to run the new-enrollment code and make the decision always `New`-equivalent: otherwise Proposed change (S4). Prior-serial in `ctx.ProductParameters` is available but unused by the old code |
+| `GetSingleRecord` (`:162-173`) | `GetRecordAsync(config, id, ct)` returns `CaCertificateRecord` or `null` | Old throws `RpcException` NotFound; toolkit expects `null`/business error for unknown (conformance options `UnknownRecordId`, `ReportsUnknownRecordAsBusinessError`). Proposed change |
+| Certificate text returned to the Gateway (PEM with headers) | `CertificateChain.Parse(pem)`; `GatewayMapping.CertificateForGateway` | XML: "The Gateway stores the certificate as base64 DER without PEM headers". Old sends PEM with headers (`GCPCASClient.cs:394,404`): Proposed change; chain (`PemCertificateChain`) is discarded by the old code |
+| Request id (bare GCP certificate id) | `CaRequestId` single part, no adapter | See section 5; ids with `|` or `\` are escaped by the toolkit (not occurring) |
+| Status derivation (`:381-391`) | `CertStatus` and `GatewayMapping`; `StatusMap` is not needed (no CA words) | `CertStatus` members beyond Issued/Revoked: XML silent here; `GatewayStatusCode` exists for numbers `CertStatus` cannot give (not needed). Cancelled: UNVERIFIED |
+| `Revoke` (`:200-210`) | `RevokeAsync(config, id, hexSerial, reason, ct)` + `RevocationReasonMap<RevocationReason>`; `GuardRevocations` | Old does no pre-read: override `GuardRevocations` to false to keep. The map "refuses a reason with no mapping unless a fallback exists" whereas old passes numbers through: Proposed change; a map that is the identity for 0..8 keeps what is accepted today, 9/10 and above are the open cases (section 8) |
+| `Synchronize` + `DownloadAllIssuedCertificates` (`GCPCASCAPlugin.cs:113-160`, `GCPCASClient.cs:226-336`) | `ListCertificatesAsync(config, SyncContext, ct)` returning `IAsyncEnumerable<CaCertificateRecord>`; `SyncEngine.RunAsync`; `SyncBuffer.ProduceAsync` (completes the buffer unconditionally, fixes D6); `KnownStatusLookupAsync`; `SyncFailureRatio` (a base-class setting) | Toolkit skips unchanged records by consulting the Gateway (new behaviour), reads in a bounded channel, and aborts when too many records fail (old: any error aborts, except skipped subjects). The **subject guard has no toolkit counterpart and stays plugin code**, with its tests unchanged. Gateway `lastSync` arrives as `DateTimeOffset?` in the toolkit (old `DateTime?`); `update_time` filter and the client-side `CAId` filter stay plugin logic |
+| `FlowLogger` (`FlowLogger.cs`) | `Logging.FlowLogger.Begin(...)` -> `Flow` with `Step`, `StepAsync`, `FailStep`, `Skip`, `Branch`, `EndBranch`, `DetailedSummary`, `SummaryEntries` | Old flow is Trace-only; `Flow` logs start and end at **Information** (XML), a visible log-volume change: Proposed. Step names listed in section 6 |
+| Trace logs of CSR and requests (section 10) | `Redactor.Csr`, `Redactor.LogSafe`, `Redactor.Redact` | Must be removed when touched (AGENTS rule 7) |
+| gRPC client, ADC / key credentials, retries, timeouts, paging (section 9) | **Not applicable: `Keyfactor.CAPlugin.Toolkit.Http` (`HttpClientBuilder`, `JsonApiClient`, `RetryHandler`, authenticators) has no place for gRPC.** `TraceHttp` setting does not apply (remove it). `HeaderAuthenticator` is not applicable (credentials are Google's) | The plugin keeps Google's client and its credential handling. Retry/idempotency defaults of the Google SDK (9.2) are unchanged by the toolkit |
+| `GCPCASClient` interface `IGCPCASClient` and fakes in tests | `Testing` package (`FakeCa`, `CertificateFixtures`, `CsrFactory`, `ScriptedHandler`, `PlaybackHandler`) | `ScriptedHandler`/`PlaybackHandler` are HTTP only: not usable for gRPC. The existing fake `CertificateAuthorityServiceClient` subclass stays. `FakeCa` can supply certificates and CSRs |
+| Manifest and docs | `Manifest` tool package / `ConfigDocs`, `integration-manifest.json` arrays, `[SettingOrder]` | `GCPCAS/manifest.json` is not covered by the XML read (UNVERIFIED), `integration-manifest.json` has only name and description per setting; preserve the existing order with `[SettingOrder("LocationId","ProjectId","CAPool","CAId","Enabled","ServiceAccountKey")]` |
+| Conformance (`Conformance.PluginConformanceTests<T>`) | Options: `IssuesAtEnrollment` true; `UsesRevocationGuard` false (if kept); `AppendsEnrollSummary` false (if kept); `RefusesWeakKeys` false (if no key policy); `ReportsUnknownRecordAsBusinessError`, `UnknownRecordId` per decision; `MatrixEnrollsWithoutProduct` true (`Default`); `MatrixRenewsAndReissues` depends on S4 | Decide at M6 |
+
+---
+
+## 14. Behaviour changes
+
+| What | Old | New | Status | Date |
+|---|---|---|---|---|
+| Drop the `net6.0` target | `GCPCAS/GCPCAS.csproj:3` builds `net6.0;net8.0;net10.0` | `net8.0;net10.0` (final set pending Q2) | **Decided** | 2026-12-03 |
+| Fix the zero-day certificate lifetime | A `CertificateLifetimeDays` that is not a whole number replaces the 365-day default with 0 (`CreateCertificateRequestBuilder.cs:72`) | A value that is not a whole number no longer replaces the default; the 365-day default stays in force (whether the requester is also warned or refused: Q16) | **Decided** | 2026-12-03 |
+
+Everything else found in sections 12 and 13 stays out of this table until the owner decides each item.
+
+---
+
+## 15. Open questions for the owner
+
+Numbered for reference in later stages.
+
+- **Q1.** Is a GCP project with an Enterprise-tier CA pool and CA available for the integration tests (four env vars: `GCP_PROJECT_ID`, `GCP_LOCATION_ID`, `GCP_CAS_CAPOOL`, `GCP_CAS_CAID`), and who supplies the credential? I have not used or asked for one. Until then nothing here has run against a real GCP CA, and the four tests stay skipped.
+- **Q2.** Frameworks: after dropping `net6.0`, is the target set `net8.0;net10.0`, or `net10.0` only? Toolkit assemblies are net8.0 only (preview.12), `README.md:121-130` lists `net6.0`/`net8.0` folders for gateways, `gateway_framework` is 24.2. Which gateway releases must the shipped plugin load into?
+- **Q3.** Toolkit preview.13 could not be restored here (401 from the Keyfactor Dev feed). Needs a feed login before M1. Until then `ListProductIdsAsync`, `GetProductIdsAsync`, `ProductIdsCacheTime` and anything else new in preview.13 are UNVERIFIED (section 13).
+- **Q4.** The toolkit `Gateway` package depends on `IAnyCAPlugin` 3.3.0, `Keyfactor.PKI` 8.3.1, `Keyfactor.Logging` 1.3.0. The plugin is on 3.0.0 / 5.5.0 / 1.1.1 for gateway 24.2. Approve raising them? Is a plugin built against 3.3.0 loadable by a 24.2 gateway?
+- **Q5.** `Enabled` bound as `false` when the key is absent (code) versus a `true` default in the annotation. Which is intended? Do CA records saved before 1.2.0 lack the key (then they are silently disabled today)?
+- **Q6.** Renew, reissue and renew-or-reissue currently create a new certificate and leave the old one valid. Keep exactly that (override `RenewAsync`/`ReissueAsync` to enroll anew), refuse, or revoke the replaced certificate?
+- **Q7.** The CSR is sent in `certificate.config.public_key` with format PEM, not in `Certificate.pem_csr`. Is that deliberate and known to work? I could not verify GCP's handling.
+- **Q8.** How does the Gateway treat an exception thrown from `GetSingleRecord`, `Revoke`, `GetProductIds`, `Synchronize` and `Initialize`? Section 6 states what the plugin does; the Gateway side is not verifiable here.
+- **Q9.** Are request ids stored by any earlier plugin version in a format other than the bare GCP certificate id? None found in code or changelog.
+- **Q10.** The plugin annotates `Enabled` as `"Boolean"` and `ServiceAccountKey` as `"Secret"` (plus `Hidden = true`); the toolkit emits `Bool`/`String`/`Number`. Does the Gateway accept both spellings, and are existing CA records tied to the current ones?
+- **Q11.** Sync subject guard: keep it entirely plugin-owned and unchanged (tests must pass unchanged)? Should skipped certificates be reported anywhere other than the log, given D14?
+- **Q12.** Disabled configuration: the toolkit skips Ping and Synchronize and refuses Enroll and Revoke with a clear message; the plugin today throws `NullReferenceException` for everything except Ping. Accept the toolkit behaviour (a change of failure type, not of success)?
+- **Q13.** Retries: the Google SDK retries every call (including create and revoke) with unlimited attempts and a documented 60 s timeout. Do you want explicit `CallSettings` (for example no retry on create), or leave it? I could not verify whether 60 s is per attempt or total.
+- **Q14.** Should `ServiceAccountKey` be restricted to `type: service_account` JSON (D16)? Operator-entered, but flagged.
+- **Q15.** Existing tests contain `#pragma warning disable CS1998` (`SyncSkipContinuationTests.cs:177`) and blocking `.Result`/`.Wait()` (integration tests). Leave as they are during the migration?
+- **Q16.** For the zero-day fix: when `CertificateLifetimeDays` is not a whole number, keep 365 silently, keep 365 and warn, or refuse the request? What did operators see in GCP when 0 was sent (the symptom I cannot verify)?
+- **Q17.** Which SAN type names does the Gateway actually send (for example `Dns Name`, `IP Address`, `Email`, `URI`, `UPN`)? Needed for characterization tests of `SubjectAltNamesParser`, and to know whether S8 (`userPrincipalName` treated as IP) can occur in practice.
+- **Q18.** What does the reusable workflow `keyfactor/actions/.github/workflows/starter.yml@v3` build and test (which frameworks, whether `dotnet test` runs)? Needed before changing the target frameworks.
+- **Q19.** Should the toolkit's step-aware summary and the Information-level start/end log lines (new log volume) replace the old Trace-only flow output?
+- **Q20.** Should `GetProductIds` stay per location (templates are not per pool or CA) and keep `Default` appended last, and is a product id check at enroll (toolkit default) acceptable given the old code never checked?
+- **Q21.** Was the `[SYNC-DIAG]` logging meant to remain (it is per-certificate Debug, 12 D24/D25)? It will be reworked under the toolkit's redaction rules.
+
+### Things I could not verify (summary)
+
+1. Toolkit preview.13 contents (feed 401); `ListProductIdsAsync`, `GetProductIdsAsync`, `ProductIdsCacheTime`.
+2. How the Gateway handles each exception type thrown from the plugin; how it delivers `Enabled` (boolean vs text) and SAN key spellings.
+3. Whether GCP accepts a CSR in `config.public_key`, what it does with a 0-day lifetime, and the `update_time` filter syntax (only the skipped integration tests exercise it).
+4. Whether the Google SDK's 60 s timeout is per attempt or total, and how `CallSettings.FromCancellationToken` merges with the retry defaults.
+5. Exception types and messages from `CertificateAuthorityServiceClientBuilder.Build()` for missing ADC or malformed key JSON, and whether any message can echo key content.
+6. What the reusable CI workflow does; where the package version is set.
+7. Whether the BouncyCastle build the Gateway uses equals 2.6.2 (the authors' claim).
+8. Which Command revocation reason codes are offered; the RFC 5280 column in section 8 is from the toolkit XML description and general knowledge.
+9. Anything that needs the real CA: nothing here has been run against GCP.
