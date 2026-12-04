@@ -470,16 +470,16 @@ public class ConfigBindingTests : IDisposable
     }
 
     [Fact]
-    public void ValidateCAConnectionInfo_EnabledCa_MissingRequired_ThrowsSynchronously()
+    public async Task ValidateCAConnectionInfo_EnabledCa_MissingRequired_FaultsTheReturnedTask()
     {
-        // Not an async method: the failure is thrown, not returned in the task (baseline 12 D22; unchanged).
+        // Changed in M5 run 1 (Decided 2026-12-03, baseline 14): the base class returns a faulted task with
+        // CaConfigurationException instead of throwing ArgumentException before a task exists (D22).
         var plugin = new GCPCASCAPlugin(new RecordingClient());
 
-        Task? returned = null;
-        var ex = Record.Exception(() => { returned = plugin.ValidateCAConnectionInfo(new Dictionary<string, object>()); });
+        Task returned = plugin.ValidateCAConnectionInfo(new Dictionary<string, object>());
 
-        Assert.IsType<ArgumentException>(ex);
-        Assert.Null(returned);
+        var ex = await Assert.ThrowsAsync<Keyfactor.CAPlugin.Toolkit.Abstractions.CaConfigurationException>(() => returned);
+        Assert.Contains("LocationId", ex.Message);
     }
 
     [Fact]

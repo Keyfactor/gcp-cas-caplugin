@@ -23,22 +23,36 @@ using Google.Cloud.Security.PrivateCA.V1;
 using Keyfactor.AnyGateway.Extensions;
 using Keyfactor.CAPlugin.Toolkit.Abstractions;
 using Keyfactor.CAPlugin.Toolkit.Config;
+using Keyfactor.CAPlugin.Toolkit.Gateway;
 using Keyfactor.CAPlugin.Toolkit.Logging;
 using Keyfactor.Extensions.CAPlugin.GCPCAS.Client;
 using Keyfactor.Logging;
 using Keyfactor.PKI.Enums.EJBCA;
 using Microsoft.Extensions.Logging;
+// The toolkit's Pki package has a RevocationReason of its own (RFC 5280 codes); the plugin means Google's here.
+using GoogleRevocationReason = Google.Cloud.Security.PrivateCA.V1.RevocationReason;
 
 namespace Keyfactor.Extensions.CAPlugin.GCPCAS;
 
-public class GCPCASCAPlugin : IAnyCAPlugin
+/// <summary>
+/// The GCP CAS plugin on the toolkit's <see cref="CAPluginBase{TConfig}"/>. Stage M5 moves one operation at a time:
+/// connection validation and ping are base-class hooks (<see cref="ValidateAsync"/>, <see cref="PingAsync"/>); the
+/// operations not yet moved are still this class's own <c>IAnyCAPlugin</c> methods.
+/// </summary>
+/// <remarks>
+/// The base class implements every member of <see cref="IAnyCAPlugin"/> and none of them can be overridden. A method of
+/// this class with the same name and signature hides the base class's (hence <c>new</c>), and naming
+/// <see cref="IAnyCAPlugin"/> again in the class declaration makes the Gateway call the hiding method. That is how the
+/// operations not yet moved keep working. The toolkit documentation says nothing about this; it is how the compiler
+/// treats the types.
+/// </remarks>
+public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
 {
     ILogger _logger = LogHandler.GetClassLogger<GCPCASCAPlugin>();
-    ICertificateDataReader _certificateDataReader;
     IGCPCASClient Client { get; set; }
     private bool _gcpCasClientWasInjected = false;
-
-    private GCPCASConfig _config;
+    private Func<GCPCASConfig, IGCPCASClient> _clientFactory = config =>
+        new GCPCASClient(config.LocationId, config.ProjectId, config.CAPool, config.CAId, config.ServiceAccountKey);
 
     public GCPCASCAPlugin()
     {
@@ -53,28 +67,72 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         _logger.MethodExit();
     }
 
-    public void Initialize(IAnyCAPluginConfigProvider configProvider, ICertificateDataReader certificateDataReader)
+    /// <summary>
+    /// Makes the client for a configuration (the live one at <see cref="Initialize"/>, a temporary one for each
+    /// validation). Tests replace it. A client injected through the constructor is used instead and the factory is not called.
+    /// </summary>
+    internal Func<GCPCASConfig, IGCPCASClient> ClientFactory
+    {
+        get => _clientFactory;
+        set => _clientFactory = value;
+    }
+
+    private IGCPCASClient CreateClient(GCPCASConfig config)
+    {
+        if (_gcpCasClientWasInjected && Client != null)
+        {
+            _logger.LogDebug("Not building a GCPCASClient - one was injected");
+            return Client;
+        }
+        _logger.LogDebug("Creating new GCPCASClient instance.");
+        return _clientFactory(config);
+    }
+
+    /// <summary>
+    /// Initialize is not moved yet (a later M5 run). It runs the base class's, which binds and logs the settings and
+    /// keeps them for <see cref="PingAsync"/>; the plugin then builds the one live client as it always has, and still
+    /// throws <see cref="ArgumentException"/> for a configuration that is refused.
+    /// </summary>
+    public new void Initialize(IAnyCAPluginConfigProvider configProvider, ICertificateDataReader certificateDataReader)
     {
         _logger.MethodEntry();
-        GCPCASClientFromCAConnectionData(configProvider.CAConnectionData);
+        base.Initialize(configProvider, certificateDataReader);
+
+        GCPCASConfig config = CurrentConfig;
+        if (config == null)
+        {
+            throw new ArgumentException(string.Join(" ", ConfigurationErrors));
+        }
+
+        _logger.LogTrace($"Initialize - bound configuration: {Redactor.LogSafe(config)}");
+
+        if (!config.Enabled)
+        {
+            _logger.LogWarning($"The CA is currently in the Disabled state. It must be Enabled to perform operations. Skipping config validation and GCPCASClient creation...");
+            _logger.MethodExit();
+            return;
+        }
+
+        Client = CreateClient(config);
+        Client.Enable();
         _logger.MethodExit();
     }
 
-    public Dictionary<string, PropertyConfigInfo> GetCAConnectorAnnotations()
+    public new Dictionary<string, PropertyConfigInfo> GetCAConnectorAnnotations()
     {
         _logger.MethodEntry();
         _logger.MethodExit();
         return GCPCASPluginConfig.GetPluginAnnotations();
     }
 
-    public Dictionary<string, PropertyConfigInfo> GetTemplateParameterAnnotations()
+    public new Dictionary<string, PropertyConfigInfo> GetTemplateParameterAnnotations()
     {
         _logger.MethodEntry();
         _logger.MethodExit();
         return GCPCASPluginConfig.GetTemplateParameterAnnotations();
     }
 
-    public List<string> GetProductIds()
+    public new List<string> GetProductIds()
     {
         _logger.MethodEntry();
         _logger.MethodExit();
@@ -84,30 +142,38 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         return Client.GetTemplates(CancellationToken.None).GetAwaiter().GetResult();
     }
 
-    public async Task Ping()
+    /// <summary>
+    /// Health check. The base class binds nothing here (it uses the settings bound at Initialize), skips the call while
+    /// the CA is disabled, starts the flow and turns a failure into the exception the Gateway sees. The check itself is
+    /// the one the plugin has always made, through the client built at Initialize (one gRPC client per
+    /// configuration, not one per ping).
+    /// </summary>
+    protected override async Task PingAsync(GCPCASConfig config, CancellationToken ct)
     {
-        _logger.MethodEntry();
-        if (!_config.Enabled)
-        {
-            _logger.LogWarning($"The CA is currently in the Disabled state. It must be Enabled to perform operations. Skipping connectivity test...");
-            _logger.MethodExit(LogLevel.Trace);
-            return;
-        }
-        _logger.LogDebug("Pinging GCP CAS to validate connection");
-        // IAnyCAPlugin gives Ping no token; the toolkit base class supplies one in stage M5.
-        await Client.ValidateConnection(CancellationToken.None);
-        _logger.MethodExit();
+        IGCPCASClient client = Client ?? CreateClient(config);
+        await client.ValidateConnection(ct);
     }
 
-    public Task ValidateCAConnectionInfo(Dictionary<string, object> connectionInfo)
+    /// <summary>
+    /// Connection validation. <paramref name="config"/> is the candidate the operator is saving or testing; it is bound
+    /// by the base class and is never stored. A temporary client is built from it, so a failed validation leaves the
+    /// live client and settings (the ones <see cref="Initialize"/> made) as they were (baseline 12 S2).
+    /// </summary>
+    protected override async Task ValidateAsync(GCPCASConfig config, CancellationToken ct)
     {
-        _logger.MethodEntry();
-        GCPCASClientFromCAConnectionData(connectionInfo);
-        _logger.MethodExit();
-        return Ping();
+        IGCPCASClient client = CreateClient(config);
+        await client.Enable();
+        await client.ValidateConnection(ct);
     }
 
-    public Task ValidateProductInfo(EnrollmentProductInfo productInfo, Dictionary<string, object> connectionInfo)
+    /// <summary>
+    /// Get single record is not moved yet (a later M5 run): the Gateway reaches <see cref="GetSingleRecord"/> below, not
+    /// this hook. It is abstract in the base class, so it must exist; it refuses rather than guess a second behaviour.
+    /// </summary>
+    protected override Task<CaCertificateRecord> GetRecordAsync(GCPCASConfig config, string id, CancellationToken ct)
+        => throw new NotSupportedException("GetRecordAsync is not in use yet: get single record still runs in GCPCASCAPlugin.GetSingleRecord (stage M5, a later run).");
+
+    public new Task ValidateProductInfo(EnrollmentProductInfo productInfo, Dictionary<string, object> connectionInfo)
     {
         _logger.MethodEntry();
         // WithEnrollmentProductInfo() validates that the custom parameters in EnrollmentProductInfo are valid
@@ -116,7 +182,7 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         return Task.CompletedTask;
     }
 
-    public async Task Synchronize(BlockingCollection<AnyCAPluginCertificate> blockingBuffer, DateTime? lastSync, bool fullSync, CancellationToken cancelToken)
+    public new async Task Synchronize(BlockingCollection<AnyCAPluginCertificate> blockingBuffer, DateTime? lastSync, bool fullSync, CancellationToken cancelToken)
     {
         _logger.MethodEntry();
         string syncType = fullSync ? "Full" : "Incremental";
@@ -165,7 +231,7 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         _logger.MethodExit();
     }
 
-    public async Task<AnyCAPluginCertificate> GetSingleRecord(string caRequestID)
+    public new async Task<AnyCAPluginCertificate> GetSingleRecord(string caRequestID)
     {
         _logger.MethodEntry();
         using var flow = FlowLogger.Begin(_logger, $"GetSingleRecord({caRequestID ?? "null"})");
@@ -179,7 +245,7 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         return result;
     }
 
-    public async Task<EnrollmentResult> Enroll(string csr, string subject, Dictionary<string, string[]> san, EnrollmentProductInfo productInfo, RequestFormat requestFormat, EnrollmentType enrollmentType)
+    public new async Task<EnrollmentResult> Enroll(string csr, string subject, Dictionary<string, string[]> san, EnrollmentProductInfo productInfo, RequestFormat requestFormat, EnrollmentType enrollmentType)
     {
         _logger.MethodEntry();
         using var flow = FlowLogger.Begin(_logger, $"Enroll-{enrollmentType}");
@@ -205,7 +271,7 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         return result;
     }
 
-    public async Task<int> Revoke(string caRequestID, string hexSerialNumber, uint revocationReason)
+    public new async Task<int> Revoke(string caRequestID, string hexSerialNumber, uint revocationReason)
     {
         _logger.MethodEntry();
         _logger.LogDebug($"Revoking certificate withKeyfactor.PKI.Enums.EJBCA.EndEntityStatus request ID: {caRequestID}");
@@ -213,71 +279,9 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         // Google.Cloud.Security.PrivateCA.V1.RevocationReason has the same mapping as 
         // Keyfactor.PKI.Enums.EJBCA.EndEntityStatus
         // IAnyCAPlugin gives Revoke no token; the toolkit base class supplies one in stage M5.
-        await Client.RevokeCertificate(caRequestID, (RevocationReason)revocationReason, CancellationToken.None);
+        await Client.RevokeCertificate(caRequestID, (GoogleRevocationReason)revocationReason, CancellationToken.None);
         _logger.MethodExit();
         return (int)GcpCertificateStatus.ToGateway(CertStatus.Revoked);
     }
 
-    /// <summary>
-    /// Binds the Gateway's connection data with the toolkit binder. Applied defaults and ignored keys are logged at
-    /// Information, warnings at Warning. Any refused value or failed rule (including a missing required setting while
-    /// enabled) throws <see cref="ArgumentException"/>, the type the plugin has always thrown for missing settings;
-    /// the message lists every problem and never contains a secret.
-    /// </summary>
-    private GCPCASConfig BindConnectionData(Dictionary<string, object> connectionData)
-    {
-        BindResult<GCPCASConfig> result = new ConfigBinder().Bind<GCPCASConfig>(connectionData);
-
-        foreach (var notice in result.Notices)
-        {
-            _logger.LogInformation($"{notice}");
-        }
-        foreach (var warning in result.Warnings)
-        {
-            _logger.LogWarning($"{warning}");
-        }
-
-        if (!result.Success)
-        {
-            throw new ArgumentException(string.Join(" ", result.Errors));
-        }
-
-        return result.Config;
-    }
-
-    private void GCPCASClientFromCAConnectionData(Dictionary<string, object> connectionData)
-    {
-        _logger.MethodEntry();
-        _logger.LogDebug($"Validating GCP CAS CA Connection properties");
-        _config = BindConnectionData(connectionData);
-
-        _logger.LogTrace($"GCPCASClientFromCAConnectionData - bound configuration: {Redactor.LogSafe(_config)}");
-
-        if (!_config.Enabled)
-        {
-            _logger.LogWarning($"The CA is currently in the Disabled state. It must be Enabled to perform operations. Skipping config validation and GCPCASClient creation...");
-            _logger.MethodExit();
-            return;
-        }
-
-        if (_gcpCasClientWasInjected && Client != null)
-        {
-            _logger.LogDebug("Not building a GCPCASClient - one was injected");
-        }
-        else
-        {
-            _logger.LogDebug("Creating new GCPCASClient instance.");
-            Client = new GCPCASClient(_config.LocationId, _config.ProjectId, _config.CAPool, _config.CAId, _config.ServiceAccountKey);
-        }
-
-        if (_config.Enabled)
-        {
-            Client.Enable();
-        }
-        else
-        {
-            Client.Disable();
-        }
-        _logger.MethodExit();
-    }
 }
