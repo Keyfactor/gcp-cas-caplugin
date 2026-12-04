@@ -1,3 +1,6 @@
+- 1.3.6
+  - Fixed the subject guard wrongly skipping valid certificates. It parsed with BouncyCastle's default name table, which rejects the `S=` (state) and `G=` (given name) that .NET writes, logging `Unknown object id - S`. It now parses with the Gateway's own name table (Keyfactor.PKI `OIDLookup`), so those certificates sync normally.
+  - Each sync now logs a `[SYNC-DIAG] Plugin build:` line with the loaded assembly's versions, file path and modified time, the active `SubjectSkipPattern`, and the BouncyCastle and Keyfactor.PKI builds the guard uses, so the gateway log shows which plugin build is actually running.
 - 1.3.5
   - Added the optional `SubjectSkipPattern` CA Connection setting: a .NET regex matched against each certificate subject during sync. A match is skipped and logged as `[SYNC-SKIP]`, so the certificate never enters the AnyCA Gateway database. The default (`\\`) skips any subject containing a backslash, including validly escaped ones, because those have made the Gateway's certificate search return HTTP 500 for a whole page. Narrow it with a more specific pattern, or set it to an empty value to turn it off.
   - `GetSingleRecord` now applies the same subject guard as sync, so a certificate the Gateway cannot parse is refused instead of returned.

@@ -69,6 +69,61 @@ public class SubjectGuardTests
         }
     }
 
+    // .NET writes state as S= (and given name as G=). BouncyCastle's own default name table rejects these with
+    // "Unknown object id - S", but the gateway's table (Keyfactor.PKI OIDLookup) accepts them. The guard must use
+    // the gateway's table, otherwise it skips valid certificates the gateway can serve (10k+ skipped in one sync
+    // on a client system).
+    [Theory]
+    [InlineData("CN=host.lab.test, OU=PKI, O=Keyfactor Labs, S=Hessen, C=DE")]
+    [InlineData("CN=host.lab.test, G=Ada, SN=Lovelace, O=Keyfactor Labs")]
+    [InlineData("CN=host.lab.test, E=ops@lab.test, ST=Hessen, C=DE")]
+    public void SubjectSurvivesGatewayRoundTrip_AcceptsGatewayNameAliases(string dotNetSubject)
+    {
+        Assert.True(GCPCASClient.SubjectSurvivesGatewayRoundTrip(dotNetSubject, out string failureReason), failureReason);
+        Assert.Null(failureReason);
+    }
+
+    // The shapes seen on a client gateway: a single backslash directly before the next RDN separator. These must
+    // still be rejected now that the gateway's table is used.
+    [Theory]
+    [InlineData(@"CN=host.lab.test,OU=DEV,O=Keyfactor Labs,L=Frankfurt,ST=Hessen\,C=DE")]
+    [InlineData(@"CN=host.lab.test,OU=PKI,O=Keyfactor Labs AG\ \,L=NJM,ST=X,C=US")]
+    [InlineData(@"CN=host.lab.test,S=Hessen\,C=DE")]
+    public void SubjectSurvivesGatewayRoundTrip_StillRejectsBackslashBeforeSeparator(string dotNetSubject)
+    {
+        Assert.False(GCPCASClient.SubjectSurvivesGatewayRoundTrip(dotNetSubject, out string failureReason));
+        Assert.False(string.IsNullOrEmpty(failureReason));
+    }
+
+    [Fact]
+    public void RealCertificate_WithStateAndGivenName_IsAccepted()
+    {
+        var builder = new X500DistinguishedNameBuilder();
+        builder.AddCommonName("host.lab.test");
+        builder.AddOrganizationName("Keyfactor Labs");
+        builder.AddStateOrProvinceName("Hessen");
+        builder.AddCountryOrRegion("DE");
+        using RSA rsa = RSA.Create(2048);
+        var request = new CertificateRequest(builder.Build(), rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using X509Certificate2 cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+
+        Assert.True(GCPCASClient.SubjectSurvivesGatewayRoundTrip(cert.Subject, out string failureReason), $"{cert.Subject}: {failureReason}");
+    }
+
+    [Fact]
+    public void DescribeBuild_ReportsLoadedAssemblyPatternAndGuardTable()
+    {
+        string described = GCPCASClient.DescribeBuild(GCPCASClient.BuildSubjectSkipRegex(null));
+
+        Assert.Contains("Plugin build: GCPCASCAPlugin", described);
+        Assert.Contains("loaded from '", described);
+        Assert.Contains(@"SubjectSkipPattern='\\'", described);
+        Assert.Contains("OIDLookup (gateway name table)", described);
+        // BouncyCastle 2.6.2 keeps assembly version 2.0.0.0, so the line must carry the real file version.
+        Assert.Matches(@"BouncyCastle file 2\.\d+\.\d+", described);
+        Assert.Contains("SubjectSkipPattern='<none>'", GCPCASClient.DescribeBuild(null));
+    }
+
     [Fact]
     public void RealCertificate_WithTrailingBackslashCn_IsRejected()
     {

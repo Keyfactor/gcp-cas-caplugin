@@ -17,6 +17,7 @@ limitations under the License.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -77,6 +78,73 @@ public class GCPCASClient : IGCPCASClient
         {
             throw new ArgumentException($"SubjectSkipPattern '{pattern}' is not a valid regular expression: {ex.Message}", ex);
         }
+    }
+
+    /// <summary>
+    /// Builds a single line describing the plugin build that is actually executing: assembly, file and
+    /// informational versions, the file the assembly was loaded from and its last-write time, the active
+    /// <c>SubjectSkipPattern</c>, and the BouncyCastle and Keyfactor.PKI builds the subject guard runs against.
+    /// Logged at the start of every sync so the log itself shows which code ran, regardless of what the gateway UI
+    /// reports.
+    /// </summary>
+    internal static string DescribeBuild(Regex subjectSkipRegex)
+    {
+        System.Reflection.Assembly assembly = typeof(GCPCASClient).Assembly;
+        string location = string.Empty;
+        string modified = "unknown";
+        string fileVersion = "unknown";
+        try
+        {
+            location = assembly.Location;
+            if (!string.IsNullOrEmpty(location) && System.IO.File.Exists(location))
+            {
+                modified = System.IO.File.GetLastWriteTimeUtc(location).ToString("u");
+                fileVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(location).FileVersion ?? "unknown";
+            }
+        }
+        catch (Exception)
+        {
+            // Best effort only - diagnostics must never break a sync.
+        }
+
+        string informational = assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .Select(a => a.InformationalVersion)
+            .FirstOrDefault() ?? "unknown";
+
+        string pattern = subjectSkipRegex == null ? "<none>" : subjectSkipRegex.ToString();
+        string bouncyCastle = DescribeDependency(typeof(Org.BouncyCastle.Asn1.X509.X509Name).Assembly);
+        string keyfactorPki = DescribeDependency(typeof(Keyfactor.PKI.PKIConstants).Assembly);
+
+        return $"Plugin build: {assembly.GetName().Name} assembly {assembly.GetName().Version}, file {fileVersion}, informational {informational}, " +
+               $"loaded from '{(string.IsNullOrEmpty(location) ? "<unknown>" : location)}' (modified {modified} UTC); " +
+               $"SubjectSkipPattern='{pattern}'; subject guard = BouncyCastle {bouncyCastle} using Keyfactor.PKI {keyfactorPki} OIDLookup (gateway name table).";
+    }
+
+    /// <summary>
+    /// Describes a dependency by its file version and load path. The file version is reported because some
+    /// packages never change their assembly version (BouncyCastle 2.6.2 still reports assembly version 2.0.0.0),
+    /// which would make a log line look like an older build is loaded.
+    /// </summary>
+    private static string DescribeDependency(System.Reflection.Assembly dependency)
+    {
+        string fileVersion = "unknown";
+        string location = "<unknown>";
+        try
+        {
+            if (!string.IsNullOrEmpty(dependency.Location))
+            {
+                location = dependency.Location;
+                fileVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(dependency.Location).FileVersion ?? "unknown";
+            }
+        }
+        catch (Exception)
+        {
+            // Best effort only - diagnostics must never break a sync.
+        }
+
+        return $"file {fileVersion} (assembly {dependency.GetName().Version}, '{location}')";
     }
 
     /// <summary>
@@ -289,6 +357,7 @@ public class GCPCASClient : IGCPCASClient
         _logger.LogTrace($"Setting up {typeof(CallSettings).ToString()} with provided {typeof(CancellationToken).ToString()} {this.ToString()}");
         CallSettings settings = CallSettings.FromCancellationToken(cancelToken);
 
+        _logger.LogInformation($"[SYNC-DIAG] {DescribeBuild(_subjectSkipRegex)}");
         _logger.LogDebug($"Downloading all issued certificates from GCP CAS {this.ToString()}");
         PagedAsyncEnumerable<ListCertificatesResponse, Certificate> certificates = _client.ListCertificatesAsync(request, settings);
 
@@ -501,8 +570,10 @@ public class GCPCASClient : IGCPCASClient
     /// (e.g. a CN ending in a dangling <c>\</c>, as GCP CAS will issue but RFC 4514 forbids) that call throws
     /// "badly formatted directory string", the search page 500s, and Command's sync aborts. This plugin pins
     /// the <em>same</em> BouncyCastle build the gateway uses (see the BouncyCastle.Cryptography reference in
-    /// GCPCAS.csproj), so running the identical parse here throws on exactly the subjects the gateway rejects
-    /// and accepts everything it accepts - no heuristic and no guesswork about .NET's escaping. The 1.3.3
+    /// GCPCAS.csproj) and the gateway's own name table (Keyfactor.PKI <c>OIDLookup</c>), so running the identical
+    /// first parse here throws on the subjects the gateway rejects at that step and accepts what it accepts - no
+    /// heuristic and no guesswork about .NET's escaping. (The gateway's second, EJBCA-table parse cannot be
+    /// reproduced from here; see <see cref="SubjectSurvivesGatewayRoundTrip"/>.) The 1.3.3
     /// guard shipped against an older, lenient BouncyCastle whose parse never threw on these shapes, which is
     /// why they were admitted.
     /// </remarks>
@@ -550,11 +621,19 @@ public class GCPCASClient : IGCPCASClient
     }
 
     /// <summary>
-    /// Returns whether a subject string as produced by <see cref="X509Certificate2.Subject"/> can be parsed by
-    /// the BouncyCastle <c>X509Name</c> constructor the AnyCA Gateway uses on its search response. Because the
-    /// plugin pins the same BouncyCastle build as the gateway, this is a faithful reproduction of the
-    /// gateway's accept/reject decision rather than an approximation. See <see cref="GatewayCanParseSubject"/>.
+    /// Returns whether a subject string as produced by <see cref="X509Certificate2.Subject"/> survives the first
+    /// BouncyCastle parse the AnyCA Gateway performs on its search response. The gateway parses the subject with
+    /// <c>new X509Name(true, PKIConstants.X509.OIDLookup, subject)</c>; this method runs that same call, with the
+    /// same name table (Keyfactor.PKI's <c>OIDLookup</c>) on the same BouncyCastle build, so it accepts and rejects
+    /// the same subjects at that step. Using the gateway's table matters: .NET writes state as <c>S=</c> (and
+    /// given name as <c>G=</c>), which BouncyCastle's own default table rejects with "Unknown object id - S" but
+    /// the gateway's table accepts. See <see cref="GatewayCanParseSubject"/>.
     /// </summary>
+    /// <remarks>
+    /// The gateway then re-serializes the parsed name and parses it a second time with an EJBCA-specific table that
+    /// this plugin cannot reference. Subjects that survive the first parse but fail that second parse are not
+    /// detected here; the default <c>SubjectSkipPattern</c> covers the backslash shapes known to behave that way.
+    /// </remarks>
     /// <param name="dotNetSubject">The subject string in .NET's RFC 4514 form.</param>
     /// <param name="failureReason">The parse exception message when parsing fails; otherwise <see langword="null"/>.</param>
     /// <returns><see langword="true"/> if the subject parses; otherwise <see langword="false"/>.</returns>
@@ -563,7 +642,7 @@ public class GCPCASClient : IGCPCASClient
         failureReason = null;
         try
         {
-            _ = new Org.BouncyCastle.Asn1.X509.X509Name(true, dotNetSubject);
+            _ = new Org.BouncyCastle.Asn1.X509.X509Name(true, Keyfactor.PKI.PKIConstants.X509.OIDLookup, dotNetSubject);
             return true;
         }
         catch (Exception ex)
