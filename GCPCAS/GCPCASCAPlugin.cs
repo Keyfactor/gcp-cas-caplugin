@@ -21,6 +21,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Google.Cloud.Security.PrivateCA.V1;
 using Keyfactor.AnyGateway.Extensions;
+using Keyfactor.CAPlugin.Toolkit.Abstractions;
 using Keyfactor.CAPlugin.Toolkit.Config;
 using Keyfactor.CAPlugin.Toolkit.Logging;
 using Keyfactor.Extensions.CAPlugin.GCPCAS.Client;
@@ -214,7 +215,7 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         // IAnyCAPlugin gives Revoke no token; the toolkit base class supplies one in stage M5.
         await Client.RevokeCertificate(caRequestID, (RevocationReason)revocationReason, CancellationToken.None);
         _logger.MethodExit();
-        return (int)EndEntityStatus.REVOKED;
+        return (int)GcpCertificateStatus.ToGateway(CertStatus.Revoked);
     }
 
     /// <summary>

@@ -28,6 +28,7 @@ using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Keyfactor.AnyGateway.Extensions;
+using Keyfactor.CAPlugin.Toolkit.Abstractions;
 using Keyfactor.CAPlugin.Toolkit.Config;
 using Keyfactor.Logging;
 using Keyfactor.PKI.Enums.EJBCA;
@@ -383,15 +384,15 @@ public class GCPCASClient : IGCPCASClient
             productId = certificate.CertificateTemplateAsCertificateTemplateName.CertificateTemplateId;
         }
 
-        EndEntityStatus status = EndEntityStatus.GENERATED;
+        // Certificate is considered as revoked if and only if RevocationDetails is not null (GCP returns no status word).
+        CertStatus state = GcpCertificateStatus.FromRevocationDetails(certificate.RevocationDetails);
+        EndEntityStatus status = GcpCertificateStatus.ToGateway(state);
 
         DateTime? revocationDate = null;
         int? revocationReason = null;
-        // Certificate is considered as revoked if and only if RevocationDetails is not null
-        if (certificate.RevocationDetails != null)
+        if (state == CertStatus.Revoked)
         {
             revocationDate = certificate.RevocationDetails.RevocationTime.ToDateTime();
-            status = EndEntityStatus.REVOKED;
             revocationReason = (int)certificate.RevocationDetails.RevocationState;
         }
 
@@ -553,7 +554,7 @@ public class GCPCASClient : IGCPCASClient
             {
                 CARequestID = certificate.CertificateName.CertificateId,
                 Certificate = certificate.PemCertificate,
-                Status = (int)EndEntityStatus.GENERATED,
+                Status = (int)GcpCertificateStatus.ToGateway(CertStatus.Issued),
                 StatusMessage = $"Certificate with ID {certificate.CertificateName} has been issued",
             };
         }
@@ -562,7 +563,7 @@ public class GCPCASClient : IGCPCASClient
             _logger.LogError(rpcEx, "RPC Exception while creating certificate.");
             return new EnrollmentResult
             {
-                Status = (int)EndEntityStatus.FAILED,
+                Status = (int)GcpCertificateStatus.ToGateway(CertStatus.Failed),
                 StatusMessage = $"RPC Error: {rpcEx.Status.Detail}",
             };
         }
@@ -571,7 +572,7 @@ public class GCPCASClient : IGCPCASClient
             _logger.LogWarning("Certificate enrollment operation was canceled.");
             return new EnrollmentResult
             {
-                Status = (int)EndEntityStatus.CANCELLED,
+                Status = (int)GcpCertificateStatus.Cancelled,
                 StatusMessage = "Certificate enrollment was canceled.",
             };
         }
@@ -580,7 +581,7 @@ public class GCPCASClient : IGCPCASClient
             _logger.LogError(ex, "Unexpected error during certificate enrollment.");
             return new EnrollmentResult
             {
-                Status = (int)EndEntityStatus.FAILED,
+                Status = (int)GcpCertificateStatus.ToGateway(CertStatus.Failed),
                 StatusMessage = $"Unexpected error: {ex.Message}",
             };
         }

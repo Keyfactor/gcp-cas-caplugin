@@ -16,6 +16,7 @@
 		<PackageReference Include="BouncyCastle.Cryptography" />
 		<PackageReference Include="Google.Cloud.Security.PrivateCA.V1" />
 		<PackageReference Include="Keyfactor.AnyGateway.IAnyCAPlugin" />
+		<PackageReference Include="Keyfactor.CAPlugin.Toolkit.Abstractions" />
 		<PackageReference Include="Keyfactor.CAPlugin.Toolkit.Config" />
 		<PackageReference Include="Keyfactor.CAPlugin.Toolkit.Logging" />
 		<PackageReference Include="Keyfactor.Logging" />

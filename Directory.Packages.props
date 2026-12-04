@@ -7,8 +7,10 @@
   </PropertyGroup>
 
   <ItemGroup Label="Toolkit">
+    <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Abstractions" Version="$(CAPluginToolkitVersion)" />
     <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Config" Version="$(CAPluginToolkitVersion)" />
     <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Logging" Version="$(CAPluginToolkitVersion)" />
+    <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Pki" Version="$(CAPluginToolkitVersion)" />
   </ItemGroup>
 
   <ItemGroup Label="Plugin">
