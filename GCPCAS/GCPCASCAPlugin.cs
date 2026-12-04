@@ -24,6 +24,7 @@ using Google.Cloud.Security.PrivateCA.V1;
 using Keyfactor.AnyGateway.Extensions;
 using Keyfactor.CAPlugin.Toolkit.Abstractions;
 using Keyfactor.CAPlugin.Toolkit.Config;
+using Keyfactor.CAPlugin.Toolkit.Core;
 using Keyfactor.CAPlugin.Toolkit.Gateway;
 using Keyfactor.CAPlugin.Toolkit.Logging;
 using Keyfactor.CAPlugin.Toolkit.Sync;
@@ -35,6 +36,7 @@ using Microsoft.Extensions.Logging;
 using GoogleRevocationReason = Google.Cloud.Security.PrivateCA.V1.RevocationReason;
 using ToolkitRevocationReason = Keyfactor.CAPlugin.Toolkit.Pki.RevocationReason;
 using IRevocationReasonSupport = Keyfactor.CAPlugin.Toolkit.Pki.IRevocationReasonSupport;
+using ToolkitKeyPolicy = Keyfactor.CAPlugin.Toolkit.Pki.KeyPolicy;
 using ReasonMap = Keyfactor.CAPlugin.Toolkit.Pki.RevocationReasonMap<Google.Cloud.Security.PrivateCA.V1.RevocationReason>;
 
 namespace Keyfactor.Extensions.CAPlugin.GCPCAS;
@@ -190,6 +192,8 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     {
         public bool Seen;
         public string Pem;
+        /// <summary>What the Gateway passed to <c>Enroll</c>, for the enrollment hooks (the context's copy is normalized, see <see cref="EnrollLikeBeforeAsync"/>).</summary>
+        public EnrollmentProductInfo ProductInfo;
         public void Remember(string pem) { Seen = true; Pem = pem; }
     }
 
@@ -304,30 +308,121 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
         RevocationReason = record.RevocationReason,
     };
 
+    /// <summary>
+    /// What the plugin can do. Renew and reissue are on because both are the new-enrollment code (Decided, Q6, 2026-12-03):
+    /// the toolkit refuses a request for an operation the plugin does not offer, and the Gateway has always had these
+    /// answered by a new certificate. Nothing here makes GCP renew a certificate: there is no prior-serial logic.
+    /// </summary>
+    public override PluginCapabilities Capabilities => base.Capabilities | PluginCapabilities.Renew | PluginCapabilities.Reissue;
+
+    /// <summary>The old code applied no rule to a key before the CA was called (the CSR was never parsed), so none is applied now.</summary>
+    protected override ToolkitKeyPolicy KeyPolicy => new ToolkitKeyPolicy();
+
+    /// <summary>
+    /// The result message stays what it has always been ("Certificate with ID ... has been issued", "RPC Error: ...",
+    /// "Unexpected error: ...", "Certificate enrollment was canceled."), so the toolkit's bracketed summary is not
+    /// appended (Decided 2026-12-03).
+    /// </summary>
+    protected override bool AppendEnrollSummary => false;
+
+    /// <summary>A new certificate: the old <c>Enroll</c>, builder and client call unchanged (baseline 6.5).</summary>
+    protected override Task<EnrollOutcome> EnrollNewAsync(EnrollContext<GCPCASConfig> ctx, CancellationToken ct) => EnrollLikeBeforeAsync(ctx, ct);
+
+    /// <summary>
+    /// Renew: a new certificate, the previous one left valid (Decided, Q6). The Gateway gets exactly what a new
+    /// enrollment gives. The previous certificate's serial (<c>PriorCertSN</c>, in the product parameters) is not read.
+    /// </summary>
+    protected override Task<EnrollOutcome> RenewAsync(EnrollContext<GCPCASConfig> ctx, CancellationToken ct) => EnrollLikeBeforeAsync(ctx, ct);
+
+    /// <summary>Reissue: the same as <see cref="RenewAsync"/> (Decided, Q6).</summary>
+    protected override Task<EnrollOutcome> ReissueAsync(EnrollContext<GCPCASConfig> ctx, CancellationToken ct) => EnrollLikeBeforeAsync(ctx, ct);
+
+    /// <summary>
+    /// Every enrollment kind. The builder gets what the old <c>Enroll</c> was given: the CSR text exactly as the Gateway
+    /// sent it, the subject text, the SAN dictionary as sent, the product id and the product parameters. The client call
+    /// and the failure texts are the old ones: the client turns every GCP failure into the old FAILED or CANCELLED
+    /// result, which is passed on here as an outcome with the same status number and message.
+    /// </summary>
+    private async Task<EnrollOutcome> EnrollLikeBeforeAsync(EnrollContext<GCPCASConfig> ctx, CancellationToken ct)
+    {
+        IGCPCASClient client = Client ?? CreateClient(ctx.Config);
+
+        // The product (template) as the Gateway passed it to Enroll, when it is known: the context's copy of the parameters is
+        // case-insensitive and leaves out parameters whose value is null, which the old code saw (a null
+        // CertificateLifetimeDays gave 0 days, and is now warned about). Without it, the context's copy is used.
+        EnrollmentProductInfo productInfo = _pemOfThisCall.Value?.ProductInfo
+            ?? new EnrollmentProductInfo
+            {
+                ProductID = ctx.ProductId,
+                ProductParameters = ctx.ProductParameters == null ? null : new Dictionary<string, string>(ctx.ProductParameters),
+            };
+        Dictionary<string, string[]> san = ctx.San == null ? null : new Dictionary<string, string[]>(ctx.San);
+
+        var builder = new CreateCertificateRequestBuilder();
+        builder.WithCsr(ctx.CsrText)
+            .WithSubject(ctx.Subject)
+            .WithSans(san)
+            .WithEnrollmentProductInfo(productInfo);
+
+        // IAnyCAPlugin gives Enroll no token; the one the base class passes is what the client uses (baseline D5).
+        EnrollmentResult result = await client.Enroll(builder, ct);
+
+        int status = result.Status;
+        if (status == (int)GcpCertificateStatus.ToGateway(CertStatus.Issued))
+        {
+            _pemOfThisCall.Value?.Remember(result.Certificate);
+            string message = result.StatusMessage;
+            if (!string.IsNullOrEmpty(builder.LifetimeWarning))
+            {
+                message = $"{message}. {builder.LifetimeWarning}";
+            }
+            return new EnrollOutcome
+            {
+                Status = CertStatus.Issued,
+                GatewayStatusCode = status,
+                CaRequestId = result.CARequestID,
+                Certificate = result.Certificate,
+                Message = message,
+            };
+        }
+
+        // FAILED (11) and CANCELLED (100). CertStatus has no cancelled state, so the number is carried as given.
+        return new EnrollOutcome
+        {
+            Status = CertStatus.Failed,
+            GatewayStatusCode = status,
+            Message = result.StatusMessage,
+        };
+    }
+
+    /// <summary>
+    /// What the Gateway calls for every enrollment. The base class does the work (configured and enabled checks, CSR
+    /// reading, the flow, the kind, the hooks above), but it hands the Gateway the issued certificate as base64 DER without
+    /// PEM headers, and the owner decided (baseline Q22) that the Gateway keeps receiving the PEM text exactly as GCP sent
+    /// it. The toolkit documents no switch, so this method puts back the text the hook read, as <see cref="GetSingleRecord"/>
+    /// does. It also keeps the old refusal of a request format other than PKCS10 (an <see cref="Exception"/> from the
+    /// plugin, before any call), because the base class does not look at the format. Delete it when the owner accepts the
+    /// toolkit's form.
+    /// </summary>
     public new async Task<EnrollmentResult> Enroll(string csr, string subject, Dictionary<string, string[]> san, EnrollmentProductInfo productInfo, RequestFormat requestFormat, EnrollmentType enrollmentType)
     {
-        _logger.MethodEntry();
-        using var flow = FlowLogger.Begin(_logger, $"Enroll-{enrollmentType}");
-        ICreateCertificateRequestBuilder ccrBuilder = null;
-        flow.Step("BuildRequest", () =>
-        {
-            ccrBuilder = new CreateCertificateRequestBuilder()
-                .WithCsr(csr)
-                .WithSubject(subject)
-                .WithSans(san)
-                .WithEnrollmentProductInfo(productInfo)
-                .WithRequestFormat(requestFormat)
-                .WithEnrollmentType(enrollmentType);
-        }, $"subject='{subject}', sanCount={(san?.Count ?? 0)}");
+        new CreateCertificateRequestBuilder().WithRequestFormat(requestFormat);
 
-        EnrollmentResult result = null;
-        await flow.StepAsync("Enroll", async () =>
+        var holder = new PemHolder { ProductInfo = productInfo };
+        _pemOfThisCall.Value = holder;
+        try
         {
-            // IAnyCAPlugin gives Enroll no token (baseline D5); the toolkit base class supplies one in stage M5.
-            result = await Client.Enroll(ccrBuilder, CancellationToken.None);
-        }, $"status after enroll");
-        _logger.MethodExit();
-        return result;
+            EnrollmentResult result = await base.Enroll(csr, subject, san, productInfo, requestFormat, enrollmentType);
+            if (result != null && holder.Seen)
+            {
+                result.Certificate = holder.Pem;
+            }
+            return result;
+        }
+        finally
+        {
+            _pemOfThisCall.Value = null;
+        }
     }
 
     /// <summary>
