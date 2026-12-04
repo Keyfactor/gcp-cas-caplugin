@@ -35,7 +35,6 @@ using Keyfactor.Logging;
 using Keyfactor.PKI.Enums.EJBCA;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
-using static Google.Rpc.Context.AttributeContext.Types;
 
 namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client;
 
@@ -141,19 +140,6 @@ public class GCPCASClient : IGCPCASClient
         }
         _logger.MethodExit();
         return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// Determines if the client is enabled.
-    /// </summary>
-    /// <returns>
-    /// A <see cref="bool"/> indicating if the client is enabled.
-    /// </returns>
-    public bool IsEnabled()
-    {
-        _logger.MethodEntry();
-        _logger.MethodExit();
-        return _clientIsEnabled;
     }
 
     /// <summary>

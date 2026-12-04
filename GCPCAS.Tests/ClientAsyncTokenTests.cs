@@ -221,6 +221,8 @@ public class ClientAsyncTokenTests
     public void Plugin_GetProductIds_ReturnsTheClientsTemplates()
     {
         var plugin = new GCPCASCAPlugin(new StubClient { Templates = new List<string> { "tmpl-a", "Default" } });
+        // Since M5 run 7 the base class gives the product list, and refuses operations before Initialize (Decided 2026-12-03): configure first. Setup only.
+        plugin.Initialize(new MinimalProvider(), null!);
 
         Assert.Equal(new[] { "tmpl-a", "Default" }, plugin.GetProductIds());
     }
@@ -231,6 +233,8 @@ public class ClientAsyncTokenTests
         // The plugin still waits for the async call (IAnyCAPlugin 3.0.0 has a synchronous GetProductIds). The failure the
         // blocking SDK call used to throw must still be the RpcException itself.
         var plugin = new GCPCASCAPlugin(new StubClient { TemplatesFailure = new RpcException(new Status(StatusCode.PermissionDenied, "no")) });
+        // Setup only, as above (Decided 2026-12-03: initialize first).
+        plugin.Initialize(new MinimalProvider(), null!);
 
         RpcException ex = Assert.Throws<RpcException>(() => plugin.GetProductIds());
         Assert.Equal(StatusCode.PermissionDenied, ex.StatusCode);

@@ -20,13 +20,11 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
-using Google.Cloud.Security.PrivateCA.V1;
 using Keyfactor.AnyGateway.Extensions;
 using Keyfactor.CAPlugin.Toolkit.Abstractions;
 using Keyfactor.CAPlugin.Toolkit.Config;
 using Keyfactor.CAPlugin.Toolkit.Core;
 using Keyfactor.CAPlugin.Toolkit.Gateway;
-using Keyfactor.CAPlugin.Toolkit.Logging;
 using Keyfactor.CAPlugin.Toolkit.Sync;
 using Keyfactor.Extensions.CAPlugin.GCPCAS.Client;
 using Keyfactor.Logging;
@@ -42,16 +40,21 @@ using ReasonMap = Keyfactor.CAPlugin.Toolkit.Pki.RevocationReasonMap<Google.Clou
 namespace Keyfactor.Extensions.CAPlugin.GCPCAS;
 
 /// <summary>
-/// The GCP CAS plugin on the toolkit's <see cref="CAPluginBase{TConfig}"/>. Stage M5 moves one operation at a time:
-/// connection validation and ping are base-class hooks (<see cref="ValidateAsync"/>, <see cref="PingAsync"/>); the
-/// operations not yet moved are still this class's own <c>IAnyCAPlugin</c> methods.
+/// The GCP CAS plugin on the toolkit's <see cref="CAPluginBase{TConfig}"/>. Every operation is a base-class hook:
+/// connection validation and ping (<see cref="ValidateAsync"/>, <see cref="PingAsync"/>), get single record, revoke,
+/// synchronize, new enrollment, renew and reissue, the product list (<see cref="ListProductIdsAsync"/>) and product
+/// validation (<see cref="ValidateProductAsync"/>). What stays as this class's own <c>IAnyCAPlugin</c> methods is
+/// listed in the remarks.
 /// </summary>
 /// <remarks>
 /// The base class implements every member of <see cref="IAnyCAPlugin"/> and none of them can be overridden. A method of
 /// this class with the same name and signature hides the base class's (hence <c>new</c>), and naming
-/// <see cref="IAnyCAPlugin"/> again in the class declaration makes the Gateway call the hiding method. That is how the
-/// operations not yet moved keep working. The toolkit documentation says nothing about this; it is how the compiler
-/// treats the types.
+/// <see cref="IAnyCAPlugin"/> again in the class declaration makes the Gateway call the hiding method. That is used for
+/// <c>Initialize</c> (it still throws <see cref="ArgumentException"/> for a refused configuration and builds the live client),
+/// <c>GetSingleRecord</c>, <c>Synchronize</c> and <c>Enroll</c> (thin: the Gateway keeps receiving the certificate as PEM
+/// text with headers, baseline Q22) and the two hand-written annotation methods (the toolkit cannot produce the
+/// <c>Boolean</c> and <c>Secret</c> types the Gateway has always been shown, baseline section 2.5.1). The toolkit
+/// documentation says nothing about hiding; it is how the compiler treats the types.
 /// </remarks>
 public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
 {
@@ -96,9 +99,9 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     }
 
     /// <summary>
-    /// Initialize is not moved yet (a later M5 run). It runs the base class's, which binds and logs the settings and
-    /// keeps them for <see cref="PingAsync"/>; the plugin then builds the one live client as it always has, and still
-    /// throws <see cref="ArgumentException"/> for a configuration that is refused.
+    /// Initialize runs the base class's, which binds and logs the settings and keeps them for every hook; the plugin then
+    /// builds the one live client as it always has, and still throws <see cref="ArgumentException"/> for a configuration
+    /// that is refused (the base class would only report it from each operation; tests pin the throw).
     /// </summary>
     public new void Initialize(IAnyCAPluginConfigProvider configProvider, ICertificateDataReader certificateDataReader)
     {
@@ -125,6 +128,13 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
         _logger.MethodExit();
     }
 
+    /// <summary>
+    /// Hand-written on purpose (M5 run 7, baseline 2.5.1). The base class's annotations differ in four fields the Gateway
+    /// shows an operator and no setting attribute can remove them: <c>Enabled</c> would be type <c>Bool</c> (not
+    /// <c>Boolean</c>) with the text <c>"true"</c> (not the bool <c>true</c>); <c>ServiceAccountKey</c> would be type
+    /// <c>String</c> (not <c>Secret</c>), have no default (not <c>""</c>) and a longer description. <c>AnnotationType</c>
+    /// accepts only String, Bool and Number and <c>AnnotationDefault</c> is text.
+    /// </summary>
     public new Dictionary<string, PropertyConfigInfo> GetCAConnectorAnnotations()
     {
         _logger.MethodEntry();
@@ -132,6 +142,12 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
         return GCPCASPluginConfig.GetPluginAnnotations();
     }
 
+    /// <summary>
+    /// Hand-written on purpose (M5 run 7, baseline section 3). The base class builds these from <c>ProductConfigType</c>,
+    /// and a product class also binds the parameters at enrollment and product validation, where a
+    /// <c>CertificateLifetimeDays</c> that is not a whole number is refused (found by running) although the owner decided it
+    /// keeps 365 days and warns. Its default would also be the text <c>"365"</c> where the Gateway has always had the number 365.
+    /// </summary>
     public new Dictionary<string, PropertyConfigInfo> GetTemplateParameterAnnotations()
     {
         _logger.MethodEntry();
@@ -139,14 +155,25 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
         return GCPCASPluginConfig.GetTemplateParameterAnnotations();
     }
 
-    public new List<string> GetProductIds()
+    /// <summary>
+    /// The product (template) ids the Gateway is offered: what the client lists, in the API's order, for the project and
+    /// location (not per pool or CA), with <c>Default</c> ("no template") appended last. The plugin has always built exactly
+    /// this list; the base class now keeps it for <c>ProductIdsCacheTime</c> (the default, five minutes), checks every
+    /// enrollment and product validation against it, and gives the Gateway the same list through <c>GetProductIds</c>.
+    /// A template whose own id is <c>Default</c> is listed twice, as before (baseline D17).
+    /// </summary>
+    protected override async Task<IReadOnlyList<string>> ListProductIdsAsync(GCPCASConfig config, CancellationToken ct)
     {
-        _logger.MethodEntry();
-        _logger.MethodExit();
-        // IAnyCAPlugin 3.0.0 declares GetProductIds as synchronous and gives no CancellationToken, so this one wait stays
-        // at the plugin boundary (baseline 9.5); the toolkit base class replaces it in stage M5. GetAwaiter().GetResult()
-        // rather than .Result so a failure surfaces as the RpcException it always was, not wrapped in AggregateException.
-        return Client.GetTemplates(CancellationToken.None).GetAwaiter().GetResult();
+        // The XML says this is called only while the plugin is configured and enabled; product validation calls it for a
+        // disabled CA as well (found by running), and a disabled CA has no client and may have no usable settings. Null
+        // means "use ProductIds", which is empty.
+        if (!config.Enabled)
+        {
+            return null;
+        }
+
+        IGCPCASClient client = Client ?? CreateClient(config);
+        return await client.GetTemplates(ct);
     }
 
     /// <summary>
@@ -244,12 +271,19 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
         };
     }
 
-    public new Task ValidateProductInfo(EnrollmentProductInfo productInfo, Dictionary<string, object> connectionInfo)
+    /// <summary>
+    /// Product validation, when the Gateway saves a template. It does what <c>ValidateProductInfo</c> always did: it runs
+    /// the product through the request builder, which reads <c>CertificateLifetimeDays</c> and the <c>ExtensionData-*</c>
+    /// parameters, and refuses nothing (a lifetime that is not a whole number keeps 365 days, a bad extension is logged and
+    /// left out; Decided, section 14). Whether the product id is one the CA offers is checked by the base class before this runs.
+    /// </summary>
+    protected override Task ValidateProductAsync(string productId, IReadOnlyDictionary<string, string> parameters, CancellationToken ct)
     {
-        _logger.MethodEntry();
-        // WithEnrollmentProductInfo() validates that the custom parameters in EnrollmentProductInfo are valid
-        new CreateCertificateRequestBuilder().WithEnrollmentProductInfo(productInfo);
-        // If this method doesn't throw, the product info is valid
+        new CreateCertificateRequestBuilder().WithEnrollmentProductInfo(new EnrollmentProductInfo
+        {
+            ProductID = productId,
+            ProductParameters = parameters == null ? null : new Dictionary<string, string>(parameters),
+        });
         return Task.CompletedTask;
     }
 

@@ -46,20 +46,6 @@ public interface IGCPCASClient
     /// </returns>
     Task Enable();
     /// <summary>
-    /// Disables the client from performing operations against the CA.
-    /// </summary>
-    /// <returns>
-    /// Always returns a <see cref="Task"/>.
-    /// </returns>
-    Task Disable();
-    /// <summary>
-    /// Returns the current enabled state of the <see cref="IGCPCASClient"/>.
-    /// </summary>
-    /// <returns>
-    /// <see langword="true"/> if the client is enabled; otherwise, <see langword="false"/>.
-    /// </returns>
-    bool IsEnabled();
-    /// <summary>
     /// Retrieves the templates available in a GCP CAS project/region. 
     /// </summary>
     /// <param name="cancelToken">
