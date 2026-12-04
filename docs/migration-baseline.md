@@ -18,7 +18,7 @@ How to read it:
 
 **Test count to compare every later stage against: 18 (14 pass, 4 skipped).** The 4 skipped are the integration tests, skipped because `GCP_PROJECT_ID`, `GCP_LOCATION_ID`, `GCP_CAS_CAPOOL`, `GCP_CAS_CAID` are not set (`GCPCAS.Tests/IntegrationTestingFact.cs:26-34`). `git status` after the run shows only `AGENTS.md` and `MIGRATION-PROMPTS.md` untracked (`bin/` and `obj/` are ignored).
 
-**Toolkit documentation caveat.** The task names toolkit `0.1.0-preview.13`. A test restore of preview.13 (in a scratch project outside the repository, using the machine's already-configured sources) failed with `NU1301 ... 401 (Unauthorized)` for the `Keyfactor Dev` feed (`https://pkgs.dev.azure.com/Keyfactor/_packaging/KeyfactorPackages/nuget/v3/index.json`). Preview.13 is not in the local NuGet cache; the newest local version is **preview.12** (`~/.nuget/packages/keyfactor.caplugin.toolkit.*/0.1.0-preview.12/lib/net8.0/*.xml`). Section 13 is therefore written from preview.12 XML documentation. Anything that exists only in preview.13 is marked UNVERIFIED. Local versions are not contiguous (for example `http` has no preview.4, `core` has no preview.4 to 7), which is irrelevant here but explains why I did not guess.
+**Toolkit documentation caveat (written in M0; superseded: preview.13 is restorable and is used from M1 on, sections 13 and 14 are still preview.12-based for rows M1 did not touch).** The task names toolkit `0.1.0-preview.13`. A test restore of preview.13 (in a scratch project outside the repository, using the machine's already-configured sources) failed with `NU1301 ... 401 (Unauthorized)` for the `Keyfactor Dev` feed (`https://pkgs.dev.azure.com/Keyfactor/_packaging/KeyfactorPackages/nuget/v3/index.json`). Preview.13 is not in the local NuGet cache; the newest local version is **preview.12** (`~/.nuget/packages/keyfactor.caplugin.toolkit.*/0.1.0-preview.12/lib/net8.0/*.xml`). Section 13 is therefore written from preview.12 XML documentation. Anything that exists only in preview.13 is marked UNVERIFIED. Local versions are not contiguous (for example `http` has no preview.4, `core` has no preview.4 to 7), which is irrelevant here but explains why I did not guess.
 
 ---
 
@@ -30,7 +30,7 @@ Source: `GCPCAS/GCPCAS.csproj`, `GCPCAS.Tests/GCPCAS.Tests.csproj`, `GCPCAS.sln`
 
 | Item | Value | Line |
 |---|---|---|
-| Target frameworks | `net6.0;net8.0;net10.0` | `GCPCAS.csproj:3` |
+| Target frameworks | `net8.0;net10.0` (was `net6.0;net8.0;net10.0`; `net6.0` dropped in stage M1, Decided 2026-12-03, section 14) | `GCPCAS.csproj:3` |
 | ImplicitUsings | disabled | `:4` |
 | Nullable | not set (off) | (absent) |
 | CopyLocalLockFileAssemblies | true | `:5` |
@@ -38,13 +38,14 @@ Source: `GCPCAS/GCPCAS.csproj`, `GCPCAS.Tests/GCPCAS.Tests.csproj`, `GCPCAS.sln`
 | InternalsVisibleTo | `GCPCAS.Tests` | `:10` |
 | `manifest.json` | `CopyToOutputDirectory=Always` | `:23-25` |
 
-Package references (all pinned in the project file, no central package management):
+Package references (as of `ab97771`, pinned in the project file with no central package management; **since stage M1 the versions are in `Directory.Packages.props` and the project files carry no `Version`; the values below are unchanged except the one row added for the toolkit, see "M1 package changes" after section 14**):
 
 | Package | Version | Line | Note |
 |---|---|---|---|
 | `BouncyCastle.Cryptography` | 2.6.2 | `:16` | Pinned on purpose so the sync subject guard parses like the Gateway (comment `:13-15`; "same build as the Gateway" is the authors' claim, UNVERIFIED here) |
 | `Google.Cloud.Security.PrivateCA.V1` | 3.9.0 | `:17` | |
 | `Keyfactor.AnyGateway.IAnyCAPlugin` | 3.0.0 | `:18` | |
+| `Keyfactor.CAPlugin.Toolkit.Logging` | 0.1.0-preview.13 | added in M1 | Flow logger only |
 | `Keyfactor.Logging` | 1.1.1 | `:19` | |
 | `Keyfactor.PKI` | 5.5.0 | `:20` | Used for `EndEntityStatus` |
 
@@ -60,8 +61,8 @@ Transitive packages that matter (from `dotnet list package --include-transitive`
 - `GCPCAS/manifest.json`: registers `Keyfactor.AnyGateway.Extensions.IAnyCAPlugin` -> `GCPCASCAPlugin`, `assemblypath` `GCPCASCAPlugin.dll`, `TypeFullName` `Keyfactor.Extensions.CAPlugin.GCPCAS.GCPCASCAPlugin` (`manifest.json:2-9`). The assembly name there must match `AssemblyName` (`GCPCAS.csproj:7`).
 - CI: `.github/workflows/keyfactor-bootstrap-workflow.yml` is a thin caller of the reusable workflow `keyfactor/actions/.github/workflows/starter.yml@v3` (`:14`). It runs on `workflow_dispatch`, `pull_request` (opened, closed, synchronize, edited, reopened), `push`, and `create` of `release-*.*` branches (`:3-10`). Secrets passed: `V2BUILDTOKEN`, `APPROVE_README_PUSH`, `KF_GPG_PRIVATE_KEY`, `KF_GPG_PASSPHRASE`, `SAST_TOKEN` (`:16-20`). What `starter.yml@v3` builds, which frameworks it builds, and whether it runs `dotnet test` is **UNVERIFIED** (the reusable workflow is not in the repository).
 - `CHANGELOG.md`: latest entry 1.3.4 (`:1-2`). The project file carries no `<Version>`; where the version comes from is UNVERIFIED (likely the release tooling).
-- Not present: `Directory.Build.props`, `Directory.Packages.props`, `nuget.config`, `global.json`, `tools/`, `compatibility.json`.
-- Machine-specific content in project files: none found (no absolute paths, hint paths or local package sources).
+- Not present: `Directory.Build.props`, `global.json`, `tools/`, `compatibility.json`. **Added in M1:** `Directory.Packages.props` (central versions) and `nuget.config` (`nuget.org` plus the Keyfactor GitHub feed, source mapping `Keyfactor.*` to the Keyfactor feed, no credentials).
+- Machine-specific content in project files: none found (no absolute paths, hint paths or local package sources); re-checked in M1 in both `.csproj` files, nothing to remove. The `Keyfactor Dev` Azure feed that produced `NU1900`/401 warnings (section 0) is in the machine's user-level NuGet configuration, not in the repository; `nuget.config` now clears it for this repository.
 - `README.md` is produced by Keyfactor's doctool from `docsource/configuration.md` and `integration-manifest.json` (the CA Connection list in `README.md:150-155` is not in `docsource/configuration.md`); that the doctool is used is inferred from the file shapes, UNVERIFIED.
 
 ### 1.4 Frameworks: toolkit consequence (preview.12 package metadata)
@@ -476,7 +477,7 @@ Only the list call, and only in `SyncSkipContinuationTests`: `FakeCasClient : Ce
 - **Product listing** (`GetTemplates`): paging, `Default` appended, empty list.
 - **Sync**: the client-side `CAId` filter (including malformed `IssuerCertificateAuthority`), the `update_time` filter string, `issuedAfter` kinds, `RevocationDetails` mapping (status, date, reason), `ProductID` from template or `Default`, throws before the `try` leaving the buffer open, `ResourceExhausted` path, cancellation path, `numberOfCertificates` return value, empty PEM and unparseable PEM branches of `GatewayCanParseSubject`.
 - `DownloadCertificate`: conversion of a single record, error propagation.
-- The `FlowLogger` class.
+- The `FlowLogger` class (removed in M1; the plugin now uses the toolkit's `Flow`, which the plugin does not test; the toolkit tests its own). M1 changed no test: still 18 tests, 14 pass, 4 skipped.
 - Anything that needs the real service (all four integration tests): never runs in this environment, so nothing in this baseline has been run against a real GCP CA.
 
 ---
@@ -581,10 +582,37 @@ Read only from the NuGet XML documentation, **version 0.1.0-preview.12** (previe
 
 | What | Old | New | Status | Date |
 |---|---|---|---|---|
-| Drop the `net6.0` target | `GCPCAS/GCPCAS.csproj:3` builds `net6.0;net8.0;net10.0` | `net8.0;net10.0` (final set pending Q2) | **Decided** | 2026-12-03 |
+| Drop the `net6.0` target | `GCPCAS/GCPCAS.csproj:3` builds `net6.0;net8.0;net10.0` | `net8.0;net10.0` (final set pending Q2). Done in stage M1 | **Decided** | 2026-12-03 |
 | Fix the zero-day certificate lifetime | A `CertificateLifetimeDays` that is not a whole number replaces the 365-day default with 0 (`CreateCertificateRequestBuilder.cs:72`) | A value that is not a whole number no longer replaces the default; the 365-day default stays in force (whether the requester is also warned or refused: Q16) | **Decided** | 2026-12-03 |
+| A missing `Enabled` setting means enabled | A CA record saved without `Enabled` binds to false, although the annotation says the default is true (`GCPCASCAPluginConfig.cs:45,90`) | A missing `Enabled` is true, as annotated (Q5) | **Decided** | 2026-12-03 |
+| A non-numeric `CertificateLifetimeDays` keeps 365 and warns | See the lifetime row above | The default of 365 days stays in force and the requester is told in the result message that the value was ignored (Q16) | **Decided** | 2026-12-03 |
+| Target frameworks stay `net8.0;net10.0` | `net6.0;net8.0;net10.0` | `net8.0;net10.0` (Q2) | **Decided** | 2026-12-03 |
+| Build against the Gateway SDK versions the toolkit needs | `Keyfactor.AnyGateway.IAnyCAPlugin` 3.0.0, `Keyfactor.PKI` 5.5.0, `Keyfactor.Logging` 1.1.1 | `IAnyCAPlugin` 3.3.0, `Keyfactor.PKI` 8.3.1, `Keyfactor.Logging` 1.3.0 (the toolkit `Gateway` package minimums), done in stage M5 when that package is referenced. Owner: "build against that version 3.3". Whether the result loads in a 24.2 Gateway is still unverified: `gateway_framework` 24.2 and `compatibility` claims stay unverified until tried on a real Gateway | **Decided** | 2026-12-03 |
+
+| Flow logging now comes from the toolkit's `Flow` (stage M1) | Plugin's own `FlowLogger`: start line, one line per step and a rendered diagram, all at **Trace**, no redaction; step details (for example `subject='...'`) written as given | Toolkit `FlowLogger.Begin` / `Flow` (preview.13 XML): start and end logged at **Information** with elapsed time and a correlation id; step notes and failure reasons are **redacted**; no documented switch to lower the level | **Decided** | 2026-12-03 |
+| Flow step text in logs (stage M1) | Per-step Trace lines `[{flow}] {step} ... OK (detail)` and a final diagram `FLOW RESULT: SUCCESS / FAILED / PARTIAL FAILURE` | Same step names, flow names and detail strings are passed to the toolkit; the line layout, the diagram and the `FLOW RESULT` line are the toolkit's own, and the toolkit decides what its redaction does to a note | **Decided** | 2026-12-03 |
 
 Everything else found in sections 12 and 13 stays out of this table until the owner decides each item.
+
+---
+
+## M1 package changes
+
+Stage M1, 2026-12-03. Toolkit `0.1.0-preview.13` restored (and verified by a restore into an empty package folder from the sources in `nuget.config`). Only the `Keyfactor.CAPlugin.Toolkit.Logging` package is referenced; its transitive toolkit packages are `Abstractions` and `Config`.
+
+| Package | Old | New | Reason |
+|---|---|---|---|
+| `Keyfactor.CAPlugin.Toolkit.Logging` | not referenced | 0.1.0-preview.13 | Flow logger replaces the plugin's own `FlowLogger` |
+| `Keyfactor.CAPlugin.Toolkit.Abstractions`, `...Config` | not present | 0.1.0-preview.13 (transitive, resolved from `Logging`) | Dependencies of the Logging package; not referenced directly |
+| `Microsoft.Extensions.Logging.Abstractions` | 6.0.0 (transitive) | 8.0.2 (transitive) | Required minimum of `Keyfactor.CAPlugin.Toolkit.Logging` (nuspec); raised by NuGet resolution, not by an edit |
+| `Keyfactor.AnyGateway.IAnyCAPlugin` | 3.0.0 | 3.0.0 (unchanged) | The Logging package does not depend on it. 3.3.0 is the minimum of the toolkit **Gateway** package, which is not referenced until stage M5 |
+| `Keyfactor.PKI` | 5.5.0 | 5.5.0 (unchanged) | Same: 8.3.1 is the minimum of the Gateway package (M5) only |
+| `Keyfactor.Logging` | 1.1.1 | 1.1.1 (unchanged) | Same: 1.3.0 is the Gateway package's minimum (M5) only |
+| `Google.Cloud.Security.PrivateCA.V1` | 3.9.0 | 3.9.0 (unchanged) | The toolkit does not force a change |
+| `BouncyCastle.Cryptography` | 2.6.2 | 2.6.2 (unchanged, pinned) | Sync subject guard; the explanatory comment is kept in `GCPCAS.csproj` and repeated beside the version in `Directory.Packages.props` |
+| Test project packages (`coverlet.collector`, `Microsoft.NET.Test.Sdk`, `NLog.Extensions.Logging`, `xunit`, `xunit.runner.visualstudio`) | pinned in the project file | same versions, now in `Directory.Packages.props` | Central package management requires it; no version changed |
+
+The raise of `IAnyCAPlugin`, `Keyfactor.PKI` and `Keyfactor.Logging` to the Gateway package's minimums (3.3.0, 8.3.1, 1.3.0) is **not done in M1**: this stage does not reference the Gateway package. The owner decided on 2026-12-03 to build against 3.3.0 (section 14, Decided); it is due in stage M5. Whether a plugin built against 3.3.0 loads in a 24.2 Gateway is still unverified.
 
 ---
 
@@ -595,7 +623,7 @@ Numbered for reference in later stages.
 - **Q1.** Is a GCP project with an Enterprise-tier CA pool and CA available for the integration tests (four env vars: `GCP_PROJECT_ID`, `GCP_LOCATION_ID`, `GCP_CAS_CAPOOL`, `GCP_CAS_CAID`), and who supplies the credential? I have not used or asked for one. Until then nothing here has run against a real GCP CA, and the four tests stay skipped.
 - **Q2.** Frameworks: after dropping `net6.0`, is the target set `net8.0;net10.0`, or `net10.0` only? Toolkit assemblies are net8.0 only (preview.12), `README.md:121-130` lists `net6.0`/`net8.0` folders for gateways, `gateway_framework` is 24.2. Which gateway releases must the shipped plugin load into?
 - **Q3.** Toolkit preview.13 could not be restored here (401 from the Keyfactor Dev feed). Needs a feed login before M1. Until then `ListProductIdsAsync`, `GetProductIdsAsync`, `ProductIdsCacheTime` and anything else new in preview.13 are UNVERIFIED (section 13).
-- **Q4.** The toolkit `Gateway` package depends on `IAnyCAPlugin` 3.3.0, `Keyfactor.PKI` 8.3.1, `Keyfactor.Logging` 1.3.0. The plugin is on 3.0.0 / 5.5.0 / 1.1.1 for gateway 24.2. Approve raising them? Is a plugin built against 3.3.0 loadable by a 24.2 gateway?
+- **Q4.** The toolkit `Gateway` package depends on `IAnyCAPlugin` 3.3.0, `Keyfactor.PKI` 8.3.1, `Keyfactor.Logging` 1.3.0. The plugin is on 3.0.0 / 5.5.0 / 1.1.1 for gateway 24.2. **Answered 2026-12-03: raise them (build against 3.3.0), in M5.** Still open: is a plugin built against 3.3.0 loadable by a 24.2 gateway? Needs a real Gateway to check.
 - **Q5.** `Enabled` bound as `false` when the key is absent (code) versus a `true` default in the annotation. Which is intended? Do CA records saved before 1.2.0 lack the key (then they are silently disabled today)?
 - **Q6.** Renew, reissue and renew-or-reissue currently create a new certificate and leave the old one valid. Keep exactly that (override `RenewAsync`/`ReissueAsync` to enroll anew), refuse, or revoke the replaced certificate?
 - **Q7.** The CSR is sent in `certificate.config.public_key` with format PEM, not in `Certificate.pem_csr`. Is that deliberate and known to work? I could not verify GCP's handling.

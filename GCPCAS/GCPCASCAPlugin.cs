@@ -22,6 +22,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Google.Cloud.Security.PrivateCA.V1;
 using Keyfactor.AnyGateway.Extensions;
+using Keyfactor.CAPlugin.Toolkit.Logging;
 using Keyfactor.Extensions.CAPlugin.GCPCAS.Client;
 using Keyfactor.Logging;
 using Keyfactor.PKI.Enums.EJBCA;
@@ -114,12 +115,12 @@ public class GCPCASCAPlugin : IAnyCAPlugin
     {
         _logger.MethodEntry();
         string syncType = fullSync ? "Full" : "Incremental";
-        using var flow = new FlowLogger(_logger, $"Synchronize-{syncType}");
+        using var flow = FlowLogger.Begin(_logger, $"Synchronize-{syncType}");
         _logger.LogTrace($"Synchronize called. fullSync={fullSync}, lastSync={lastSync?.ToString("o") ?? "(null)"}, blockingBuffer is {(blockingBuffer == null ? "NULL" : "present")}");
 
         if (blockingBuffer == null)
         {
-            flow.Fail("ValidateBuffer", "blockingBuffer is null");
+            flow.FailStep("ValidateBuffer", "blockingBuffer is null");
             throw new ArgumentNullException(nameof(blockingBuffer), "blockingBuffer cannot be null in Synchronize");
         }
 
@@ -147,12 +148,12 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         }
         catch (OperationCanceledException)
         {
-            flow.Fail("Cancelled", "operation was cancelled");
+            flow.FailStep("Cancelled", "operation was cancelled");
             throw;
         }
         catch (Exception e)
         {
-            flow.Fail("SyncError", e.Message);
+            flow.FailStep("SyncError", e.Message);
             _logger.LogError($"GCP CAS Synchronize task failed: {e.Message}");
             throw;
         }
@@ -162,7 +163,7 @@ public class GCPCASCAPlugin : IAnyCAPlugin
     public async Task<AnyCAPluginCertificate> GetSingleRecord(string caRequestID)
     {
         _logger.MethodEntry();
-        using var flow = new FlowLogger(_logger, $"GetSingleRecord({caRequestID ?? "null"})");
+        using var flow = FlowLogger.Begin(_logger, $"GetSingleRecord({caRequestID ?? "null"})");
         AnyCAPluginCertificate result = null;
         await flow.StepAsync("DownloadCertificate", async () =>
         {
@@ -175,7 +176,7 @@ public class GCPCASCAPlugin : IAnyCAPlugin
     public async Task<EnrollmentResult> Enroll(string csr, string subject, Dictionary<string, string[]> san, EnrollmentProductInfo productInfo, RequestFormat requestFormat, EnrollmentType enrollmentType)
     {
         _logger.MethodEntry();
-        using var flow = new FlowLogger(_logger, $"Enroll-{enrollmentType}");
+        using var flow = FlowLogger.Begin(_logger, $"Enroll-{enrollmentType}");
         ICreateCertificateRequestBuilder ccrBuilder = null;
         flow.Step("BuildRequest", () =>
         {

@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
-		<TargetFrameworks>net6.0;net8.0;net10.0</TargetFrameworks>
+		<TargetFrameworks>net8.0;net10.0</TargetFrameworks>
 		<ImplicitUsings>disable</ImplicitUsings>
 		<CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
 		<RootNamespace>Keyfactor.Extensions.CAPlugin.GCPCAS</RootNamespace>
@@ -13,11 +13,12 @@
 		<!-- Pin BouncyCastle to a build whose X509Name parser matches the AnyCA Gateway's strict
 		     directory-string handling (so the sync guard's local parse mirrors the gateway exactly), and
 		     which clears the known advisories in the transitive 2.0.0. -->
-		<PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
-		<PackageReference Include="Google.Cloud.Security.PrivateCA.V1" Version="3.9.0" />
-		<PackageReference Include="Keyfactor.AnyGateway.IAnyCAPlugin" Version="3.0.0" />
-        <PackageReference Include="Keyfactor.Logging" Version="1.1.1" />
-        <PackageReference Include="Keyfactor.PKI" Version="5.5.0" />
+		<PackageReference Include="BouncyCastle.Cryptography" />
+		<PackageReference Include="Google.Cloud.Security.PrivateCA.V1" />
+		<PackageReference Include="Keyfactor.AnyGateway.IAnyCAPlugin" />
+		<PackageReference Include="Keyfactor.CAPlugin.Toolkit.Logging" />
+		<PackageReference Include="Keyfactor.Logging" />
+		<PackageReference Include="Keyfactor.PKI" />
 	</ItemGroup>
 	<ItemGroup>
 		<None Update="manifest.json">

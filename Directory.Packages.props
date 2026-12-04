@@ -1,0 +1,32 @@
+<Project>
+
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- Every Keyfactor.CAPlugin.Toolkit.* package uses this one version. -->
+    <CAPluginToolkitVersion>0.1.0-preview.13</CAPluginToolkitVersion>
+  </PropertyGroup>
+
+  <ItemGroup Label="Toolkit">
+    <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Logging" Version="$(CAPluginToolkitVersion)" />
+  </ItemGroup>
+
+  <ItemGroup Label="Plugin">
+    <!-- Pinned to a build whose X509Name parser matches the AnyCA Gateway's strict directory-string handling
+         (so the sync guard's local parse mirrors the gateway exactly), and which clears the known advisories in
+         the transitive 2.0.0. Do not change without re-running the sync guard tests. -->
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <PackageVersion Include="Google.Cloud.Security.PrivateCA.V1" Version="3.9.0" />
+    <PackageVersion Include="Keyfactor.AnyGateway.IAnyCAPlugin" Version="3.0.0" />
+    <PackageVersion Include="Keyfactor.Logging" Version="1.1.1" />
+    <PackageVersion Include="Keyfactor.PKI" Version="5.5.0" />
+  </ItemGroup>
+
+  <ItemGroup Label="Tests">
+    <PackageVersion Include="coverlet.collector" Version="6.0.0" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageVersion Include="NLog.Extensions.Logging" Version="5.3.8" />
+    <PackageVersion Include="xunit" Version="2.5.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="2.5.3" />
+  </ItemGroup>
+
+</Project>
