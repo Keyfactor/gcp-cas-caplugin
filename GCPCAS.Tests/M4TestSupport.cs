@@ -95,6 +95,12 @@ internal static class M4Support
             {
                 return request.CreateSelfSigned(notBefore, notAfter);
             }
+            // A certificate may not outlive its issuer; the issuer's dates are rounded to whole seconds, so clamp
+            // instead of relying on the clock (the unclamped dates failed about one run in a few).
+            DateTimeOffset issuerNotAfter = new DateTimeOffset(issuer.NotAfter.ToUniversalTime(), TimeSpan.Zero);
+            DateTimeOffset issuerNotBefore = new DateTimeOffset(issuer.NotBefore.ToUniversalTime(), TimeSpan.Zero);
+            if (notAfter > issuerNotAfter) notAfter = issuerNotAfter;
+            if (notBefore < issuerNotBefore) notBefore = issuerNotBefore;
             byte[] serial = RandomNumberGenerator.GetBytes(8);
             serial[0] &= 0x7f;
             using X509Certificate2 publicOnly = request.Create(issuer, notBefore, notAfter, serial);

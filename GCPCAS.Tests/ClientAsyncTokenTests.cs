@@ -241,6 +241,8 @@ public class ClientAsyncTokenTests
     {
         var stub = new StubClient();
         var plugin = new GCPCASCAPlugin(stub);
+        // Since M5 run 2 the base class refuses operations before Initialize (Decided 2026-12-03), so configure first.
+        plugin.Initialize(new MinimalProvider(), null!);
 
         int status = await plugin.Revoke("cert-9", "00", 5);
         await plugin.GetSingleRecord("cert-9");
@@ -513,6 +515,14 @@ public class ClientAsyncTokenTests
             TokensSeen.Add(cancelToken);
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class MinimalProvider : IAnyCAPluginConfigProvider
+    {
+        public Dictionary<string, object> CAConnectionData { get; set; } = new()
+        {
+            ["LocationId"] = "us-central1", ["ProjectId"] = "p", ["CAPool"] = "pool",
+        };
     }
 
     private sealed class CapturingProvider : ILoggerProvider

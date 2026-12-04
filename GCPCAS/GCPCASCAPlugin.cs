@@ -167,11 +167,73 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     }
 
     /// <summary>
-    /// Get single record is not moved yet (a later M5 run): the Gateway reaches <see cref="GetSingleRecord"/> below, not
-    /// this hook. It is abstract in the base class, so it must exist; it refuses rather than guess a second behaviour.
+    /// Get single record. The base class checks the plugin is enabled and configured, starts the flow and passes the
+    /// Gateway's id on as it is. The one call to GCP is the one the plugin has always made (<c>GetCertificate</c> by the
+    /// stored id), through the client built at <see cref="Initialize"/>. A GCP failure (not found, permission, ...)
+    /// propagates untouched; the toolkit's "unknown record is null" rule is not applied here (baseline 6.8, section 14).
     /// </summary>
-    protected override Task<CaCertificateRecord> GetRecordAsync(GCPCASConfig config, string id, CancellationToken ct)
-        => throw new NotSupportedException("GetRecordAsync is not in use yet: get single record still runs in GCPCASCAPlugin.GetSingleRecord (stage M5, a later run).");
+    protected override async Task<CaCertificateRecord> GetRecordAsync(GCPCASConfig config, string id, CancellationToken ct)
+    {
+        IGCPCASClient client = Client ?? CreateClient(config);
+        AnyCAPluginCertificate found = await client.DownloadCertificate(id, ct);
+        _pemOfThisCall.Value?.Remember(found.Certificate);
+        return RecordFrom(found);
+    }
+
+    /// <summary>Carries the certificate text GCP sent from <see cref="GetRecordAsync"/> to <see cref="GetSingleRecord"/>.</summary>
+    private sealed class PemHolder
+    {
+        public bool Seen;
+        public string Pem;
+        public void Remember(string pem) { Seen = true; Pem = pem; }
+    }
+
+    private readonly AsyncLocal<PemHolder> _pemOfThisCall = new AsyncLocal<PemHolder>();
+
+    /// <summary>
+    /// What the Gateway calls. The base class does everything (enabled and configured checks, flow, the hook), but it
+    /// hands the Gateway the certificate as base64 DER without PEM headers, and the owner decided (baseline Q22) that the
+    /// Gateway keeps receiving the PEM with headers exactly as GCP sent it. The toolkit documents no switch for that, so
+    /// this method puts back the text the hook read. Nothing else is changed. Delete it when the owner accepts the toolkit's form.
+    /// </summary>
+    public new async Task<AnyCAPluginCertificate> GetSingleRecord(string caRequestID)
+    {
+        var holder = new PemHolder();
+        _pemOfThisCall.Value = holder;
+        try
+        {
+            AnyCAPluginCertificate result = await base.GetSingleRecord(caRequestID);
+            if (result != null && holder.Seen)
+            {
+                result.Certificate = holder.Pem;
+            }
+            return result;
+        }
+        finally
+        {
+            _pemOfThisCall.Value = null;
+        }
+    }
+
+    /// <summary>
+    /// The toolkit record for what the client read from GCP. Every value the Gateway has always received is carried
+    /// as is: the id, the PEM text with headers, the product id, the revocation time and GCP's own reason number, and
+    /// the status number (40 or 50) through <c>GatewayStatusCode</c>.
+    /// </summary>
+    private static CaCertificateRecord RecordFrom(AnyCAPluginCertificate found)
+    {
+        CertStatus state = found.Status == (int)EndEntityStatus.REVOKED ? CertStatus.Revoked : CertStatus.Issued;
+        return new CaCertificateRecord
+        {
+            CaRequestId = found.CARequestID,
+            Certificate = found.Certificate,
+            Status = state,
+            GatewayStatusCode = found.Status,
+            ProductId = found.ProductID,
+            RevocationDate = found.RevocationDate,
+            RevocationReason = found.RevocationReason,
+        };
+    }
 
     public new Task ValidateProductInfo(EnrollmentProductInfo productInfo, Dictionary<string, object> connectionInfo)
     {
@@ -229,20 +291,6 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
             throw;
         }
         _logger.MethodExit();
-    }
-
-    public new async Task<AnyCAPluginCertificate> GetSingleRecord(string caRequestID)
-    {
-        _logger.MethodEntry();
-        using var flow = FlowLogger.Begin(_logger, $"GetSingleRecord({caRequestID ?? "null"})");
-        AnyCAPluginCertificate result = null;
-        await flow.StepAsync("DownloadCertificate", async () =>
-        {
-            // IAnyCAPlugin gives GetSingleRecord no token; the toolkit base class supplies one in stage M5.
-            result = await Client.DownloadCertificate(caRequestID, CancellationToken.None);
-        }, $"caRequestID={caRequestID ?? "(null)"}");
-        _logger.MethodExit();
-        return result;
     }
 
     public new async Task<EnrollmentResult> Enroll(string csr, string subject, Dictionary<string, string[]> san, EnrollmentProductInfo productInfo, RequestFormat requestFormat, EnrollmentType enrollmentType)
