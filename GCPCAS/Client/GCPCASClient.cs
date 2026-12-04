@@ -114,12 +114,37 @@ public class GCPCASClient : IGCPCASClient
             .FirstOrDefault() ?? "unknown";
 
         string pattern = subjectSkipRegex == null ? "<none>" : subjectSkipRegex.ToString();
-        string bouncyCastle = typeof(Org.BouncyCastle.Asn1.X509.X509Name).Assembly.GetName().Version?.ToString() ?? "unknown";
-        string keyfactorPki = typeof(Keyfactor.PKI.PKIConstants).Assembly.GetName().Version?.ToString() ?? "unknown";
+        string bouncyCastle = DescribeDependency(typeof(Org.BouncyCastle.Asn1.X509.X509Name).Assembly);
+        string keyfactorPki = DescribeDependency(typeof(Keyfactor.PKI.PKIConstants).Assembly);
 
         return $"Plugin build: {assembly.GetName().Name} assembly {assembly.GetName().Version}, file {fileVersion}, informational {informational}, " +
                $"loaded from '{(string.IsNullOrEmpty(location) ? "<unknown>" : location)}' (modified {modified} UTC); " +
                $"SubjectSkipPattern='{pattern}'; subject guard = BouncyCastle {bouncyCastle} using Keyfactor.PKI {keyfactorPki} OIDLookup (gateway name table).";
+    }
+
+    /// <summary>
+    /// Describes a dependency by its file version and load path. The file version is reported because some
+    /// packages never change their assembly version (BouncyCastle 2.6.2 still reports assembly version 2.0.0.0),
+    /// which would make a log line look like an older build is loaded.
+    /// </summary>
+    private static string DescribeDependency(System.Reflection.Assembly dependency)
+    {
+        string fileVersion = "unknown";
+        string location = "<unknown>";
+        try
+        {
+            if (!string.IsNullOrEmpty(dependency.Location))
+            {
+                location = dependency.Location;
+                fileVersion = System.Diagnostics.FileVersionInfo.GetVersionInfo(dependency.Location).FileVersion ?? "unknown";
+            }
+        }
+        catch (Exception)
+        {
+            // Best effort only - diagnostics must never break a sync.
+        }
+
+        return $"file {fileVersion} (assembly {dependency.GetName().Version}, '{location}')";
     }
 
     /// <summary>

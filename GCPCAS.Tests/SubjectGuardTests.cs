@@ -119,6 +119,8 @@ public class SubjectGuardTests
         Assert.Contains("loaded from '", described);
         Assert.Contains(@"SubjectSkipPattern='\\'", described);
         Assert.Contains("OIDLookup (gateway name table)", described);
+        // BouncyCastle 2.6.2 keeps assembly version 2.0.0.0, so the line must carry the real file version.
+        Assert.Matches(@"BouncyCastle file 2\.\d+\.\d+", described);
         Assert.Contains("SubjectSkipPattern='<none>'", GCPCASClient.DescribeBuild(null));
     }
 
