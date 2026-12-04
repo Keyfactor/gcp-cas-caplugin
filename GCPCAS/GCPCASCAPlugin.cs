@@ -17,11 +17,11 @@ limitations under the License.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Google.Cloud.Security.PrivateCA.V1;
 using Keyfactor.AnyGateway.Extensions;
+using Keyfactor.CAPlugin.Toolkit.Config;
 using Keyfactor.CAPlugin.Toolkit.Logging;
 using Keyfactor.Extensions.CAPlugin.GCPCAS.Client;
 using Keyfactor.Logging;
@@ -37,7 +37,7 @@ public class GCPCASCAPlugin : IAnyCAPlugin
     IGCPCASClient Client { get; set; }
     private bool _gcpCasClientWasInjected = false;
 
-    private GCPCASPluginConfig.Config _config;
+    private GCPCASConfig _config;
 
     public GCPCASCAPlugin()
     {
@@ -210,36 +210,46 @@ public class GCPCASCAPlugin : IAnyCAPlugin
         return (int)EndEntityStatus.REVOKED;
     }
 
+    /// <summary>
+    /// Binds the Gateway's connection data with the toolkit binder. Applied defaults and ignored keys are logged at
+    /// Information, warnings at Warning. Any refused value or failed rule (including a missing required setting while
+    /// enabled) throws <see cref="ArgumentException"/>, the type the plugin has always thrown for missing settings;
+    /// the message lists every problem and never contains a secret.
+    /// </summary>
+    private GCPCASConfig BindConnectionData(Dictionary<string, object> connectionData)
+    {
+        BindResult<GCPCASConfig> result = new ConfigBinder().Bind<GCPCASConfig>(connectionData);
+
+        foreach (var notice in result.Notices)
+        {
+            _logger.LogInformation($"{notice}");
+        }
+        foreach (var warning in result.Warnings)
+        {
+            _logger.LogWarning($"{warning}");
+        }
+
+        if (!result.Success)
+        {
+            throw new ArgumentException(string.Join(" ", result.Errors));
+        }
+
+        return result.Config;
+    }
+
     private void GCPCASClientFromCAConnectionData(Dictionary<string, object> connectionData)
     {
         _logger.MethodEntry();
         _logger.LogDebug($"Validating GCP CAS CA Connection properties");
-        var rawData = JsonSerializer.Serialize(connectionData);
-        _config = JsonSerializer.Deserialize<GCPCASPluginConfig.Config>(rawData);
+        _config = BindConnectionData(connectionData);
 
-        _logger.LogTrace($"GCPCASClientFromCAConnectionData - LocationId: {_config.LocationId}");
-        _logger.LogTrace($"GCPCASClientFromCAConnectionData - ProjectId: {_config.ProjectId}");
-        _logger.LogTrace($"GCPCASClientFromCAConnectionData - CAPool: {_config.CAPool}");
-        _logger.LogTrace($"GCPCASClientFromCAConnectionData - CAId: {_config?.CAId}");
-        _logger.LogTrace($"GCPCASClientFromCAConnectionData - Enabled: {_config.Enabled}");
+        _logger.LogTrace($"GCPCASClientFromCAConnectionData - bound configuration: {Redactor.LogSafe(_config)}");
 
         if (!_config.Enabled)
         {
             _logger.LogWarning($"The CA is currently in the Disabled state. It must be Enabled to perform operations. Skipping config validation and GCPCASClient creation...");
             _logger.MethodExit();
             return;
-        }
-
-        List<string> missingFields = new List<string>();
-
-        if (string.IsNullOrEmpty(_config.LocationId)) missingFields.Add(nameof(_config.LocationId));
-        if (string.IsNullOrEmpty(_config.ProjectId)) missingFields.Add(nameof(_config.ProjectId));
-        if (string.IsNullOrEmpty(_config.CAPool)) missingFields.Add(nameof(_config.CAPool));
-
-
-        if (_config.Enabled && missingFields.Count > 0)
-        {
-            throw new ArgumentException($"The following required fields are missing or empty: {string.Join(", ", missingFields)}");
         }
 
         if (_gcpCasClientWasInjected && Client != null)
