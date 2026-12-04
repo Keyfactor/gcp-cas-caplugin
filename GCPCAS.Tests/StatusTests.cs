@@ -157,6 +157,9 @@ public class StatusTests
     public async Task Plugin_Revoke_Returns_Revoked_50()
     {
         var plugin = new Keyfactor.Extensions.CAPlugin.GCPCAS.GCPCASCAPlugin(new RevokeOnlyClient());
+        // Since M5 run 3 revoke is the base class's, which refuses operations before Initialize (Decided 2026-12-03,
+        // runs 1 and 2): configure first. Setup only; no expectation changed.
+        plugin.Initialize(new ConfiguredProvider(), null!);
 
         int status = await plugin.Revoke("any-id", "00", 5);
 
@@ -196,6 +199,14 @@ public class StatusTests
     {
         Assert.Equal(CertStatus.Issued, GcpCertificateStatus.FromRevocationDetails(null!));
         Assert.Equal(CertStatus.Revoked, GcpCertificateStatus.FromRevocationDetails(new Certificate.Types.RevocationDetails()));
+    }
+
+    private sealed class ConfiguredProvider : IAnyCAPluginConfigProvider
+    {
+        public Dictionary<string, object> CAConnectionData { get; set; } = new()
+        {
+            ["LocationId"] = M4Support.Location, ["ProjectId"] = M4Support.Project, ["CAPool"] = M4Support.Pool,
+        };
     }
 
     private sealed class RevokeOnlyClient : IGCPCASClient

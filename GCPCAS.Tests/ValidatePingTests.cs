@@ -386,6 +386,9 @@ public class ValidatePingTests
         // The class names IAnyCAPlugin again, so the Gateway reaches the plugin's methods and not the base class's.
         var client = new CountingClient { Templates = new List<string> { "t1", "Default" } };
         IAnyCAPlugin gateway = new GCPCASCAPlugin(client);
+        // Since M5 run 3 revoke is the base class's, which refuses operations before Initialize (Decided 2026-12-03,
+        // runs 1 and 2): configure first. Setup only; no expectation changed.
+        gateway.Initialize(new Provider(Data()), null!);
 
         Assert.Equal(new[] { "t1", "Default" }, gateway.GetProductIds());
         Assert.Equal(50, await gateway.Revoke("id", "00", 5));

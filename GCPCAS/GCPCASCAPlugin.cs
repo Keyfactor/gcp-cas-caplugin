@@ -31,6 +31,9 @@ using Keyfactor.PKI.Enums.EJBCA;
 using Microsoft.Extensions.Logging;
 // The toolkit's Pki package has a RevocationReason of its own (RFC 5280 codes); the plugin means Google's here.
 using GoogleRevocationReason = Google.Cloud.Security.PrivateCA.V1.RevocationReason;
+using ToolkitRevocationReason = Keyfactor.CAPlugin.Toolkit.Pki.RevocationReason;
+using IRevocationReasonSupport = Keyfactor.CAPlugin.Toolkit.Pki.IRevocationReasonSupport;
+using ReasonMap = Keyfactor.CAPlugin.Toolkit.Pki.RevocationReasonMap<Google.Cloud.Security.PrivateCA.V1.RevocationReason>;
 
 namespace Keyfactor.Extensions.CAPlugin.GCPCAS;
 
@@ -319,17 +322,39 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
         return result;
     }
 
-    public new async Task<int> Revoke(string caRequestID, string hexSerialNumber, uint revocationReason)
-    {
-        _logger.MethodEntry();
-        _logger.LogDebug($"Revoking certificate withKeyfactor.PKI.Enums.EJBCA.EndEntityStatus request ID: {caRequestID}");
+    /// <summary>
+    /// The reasons the plugin sends to GCP: the Gateway's number 0 to 8 becomes the GCP enum member with the same number,
+    /// as the old cast did (baseline section 8; 7 and 8 therefore mean GCP's PrivilegeWithdrawn and
+    /// AttributeAuthorityCompromise, not their RFC 5280 meaning). There is no fallback, so a number above 8 is refused by the
+    /// toolkit before any call to GCP (Proposed, section 14).
+    /// </summary>
+    private static readonly ReasonMap GcpReasons = BuildReasonMap();
 
-        // Google.Cloud.Security.PrivateCA.V1.RevocationReason has the same mapping as 
-        // Keyfactor.PKI.Enums.EJBCA.EndEntityStatus
-        // IAnyCAPlugin gives Revoke no token; the toolkit base class supplies one in stage M5.
-        await Client.RevokeCertificate(caRequestID, (GoogleRevocationReason)revocationReason, CancellationToken.None);
-        _logger.MethodExit();
-        return (int)GcpCertificateStatus.ToGateway(CertStatus.Revoked);
+    private static ReasonMap BuildReasonMap()
+    {
+        var map = new ReasonMap();
+        for (int number = 0; number <= 8; number++)
+        {
+            map.Map((ToolkitRevocationReason)number, (GoogleRevocationReason)number);
+        }
+        return map;
     }
 
+    /// <inheritdoc />
+    protected override IRevocationReasonSupport RevocationReasons => GcpReasons;
+
+    /// <summary>The old code read nothing before a revoke and nothing after it, so the base class's read is off (baseline 6.9).</summary>
+    protected override bool GuardRevocations => false;
+
+    /// <summary>
+    /// Revoke. The base class checks the plugin is configured and enabled, refuses a reason with no mapping, writes the
+    /// flow and the audit lines, and gives the Gateway 50 (REVOKED) when this returns. The one call to GCP is the one the
+    /// plugin has always made: <c>RevokeCertificate</c> by the stored id and the mapped reason. <paramref name="hexSerial"/>
+    /// is not used, as before (baseline D20).
+    /// </summary>
+    protected override async Task RevokeAsync(GCPCASConfig config, string id, string hexSerial, int reason, CancellationToken ct)
+    {
+        IGCPCASClient client = Client ?? CreateClient(config);
+        await client.RevokeCertificate(id, GcpReasons.Resolve(reason), ct);
+    }
 }
