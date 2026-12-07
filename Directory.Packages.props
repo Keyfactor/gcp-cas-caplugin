@@ -9,6 +9,8 @@
   <ItemGroup Label="Toolkit">
     <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Abstractions" Version="$(CAPluginToolkitVersion)" />
     <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Config" Version="$(CAPluginToolkitVersion)" />
+    <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Conformance" Version="$(CAPluginToolkitVersion)" />
+    <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Testing" Version="$(CAPluginToolkitVersion)" />
     <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Gateway" Version="$(CAPluginToolkitVersion)" />
     <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Logging" Version="$(CAPluginToolkitVersion)" />
     <PackageVersion Include="Keyfactor.CAPlugin.Toolkit.Pki" Version="$(CAPluginToolkitVersion)" />
@@ -33,7 +35,7 @@
     <PackageVersion Include="coverlet.collector" Version="6.0.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
     <PackageVersion Include="NLog.Extensions.Logging" Version="5.3.8" />
-    <PackageVersion Include="xunit" Version="2.5.3" />
+    <PackageVersion Include="xunit" Version="2.9.2" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="2.5.3" />
   </ItemGroup>
 
