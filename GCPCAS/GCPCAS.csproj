@@ -29,4 +29,24 @@
 			<CopyToOutputDirectory>Always</CopyToOutputDirectory>
 		</None>
 	</ItemGroup>
+
+	<!--
+	  After a build, generate or check the files that must agree with the code:
+	    dotnet build -p:AnycaManifest=generate    writes manifest.json, docsource/reference/configuration.md and the
+	                                              about.carest block of integration-manifest.json
+	    dotnet build -p:AnycaManifest=check       fails the build when any of them is stale, when integration-manifest.json
+	                                              breaks Keyfactor's published schema, or when compatibility.json disagrees
+	                                              with this project
+	  README.md is written by Keyfactor's doctool from docsource/configuration.md and integration-manifest.json, so the
+	  tool is not given the README, and the hand-written docsource/configuration.md is kept: the generated reference goes
+	  to docsource/reference/configuration.md. The tool runs once, on the net8.0 build (the tool itself is net8.0).
+	-->
+	<Target Name="AnycaManifest" AfterTargets="Build" Condition="('$(AnycaManifest)' == 'generate' Or '$(AnycaManifest)' == 'check') And '$(TargetFramework)' == 'net8.0'">
+		<PropertyGroup>
+			<_AnycaRepoRoot>$(MSBuildThisFileDirectory)..\</_AnycaRepoRoot>
+			<_AnycaCheck Condition="'$(AnycaManifest)' == 'check'">--check</_AnycaCheck>
+		</PropertyGroup>
+		<Exec WorkingDirectory="$(_AnycaRepoRoot)"
+		      Command="dotnet tool run caplugin-manifest -- --assembly &quot;$(TargetPath)&quot; --out &quot;$(MSBuildProjectDirectory)&quot; --product-config-type Keyfactor.Extensions.CAPlugin.GCPCAS.GCPCASProductConfig --reference &quot;$(_AnycaRepoRoot)docsource/reference/configuration.md&quot; --integration-manifest &quot;$(_AnycaRepoRoot)integration-manifest.json&quot; --compatibility &quot;$(_AnycaRepoRoot)compatibility.json&quot; --project &quot;$(MSBuildProjectFullPath)&quot; $(_AnycaCheck)" />
+	</Target>
 </Project>
