@@ -31,20 +31,13 @@ public interface IGCPCASClient
 {
     /// <summary>
     /// Pings the CA to ensure it is reachable using the underlying authentication and connection information.
-    /// Always returns if the CA is reachable or if the client is not enabled by the <see cref="Enable"/> method.
+    /// Returns if the CA is reachable.
     /// </summary>
     /// <param name="cancelToken">
     /// The <see cref="CancellationToken"/> passed to the Google SDK call.
     /// </param>
     /// <returns></returns>
     Task ValidateConnection(CancellationToken cancelToken);
-    /// <summary>
-    /// Enables the client to perform operations against the CA.
-    /// </summary>
-    /// <returns>
-    /// Always returns a <see cref="Task"/>.
-    /// </returns>
-    Task Enable();
     /// <summary>
     /// Retrieves the templates available in a GCP CAS project/region. 
     /// </summary>

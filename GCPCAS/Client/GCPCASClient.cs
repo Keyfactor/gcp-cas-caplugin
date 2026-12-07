@@ -48,8 +48,6 @@ public class GCPCASClient : IGCPCASClient
     private ILogger _logger;
     private CertificateAuthorityServiceClient _client;
 
-    bool _clientIsEnabled;
-
     string _projectId;
     string _locationId;
     string _caPool;
@@ -85,13 +83,30 @@ public class GCPCASClient : IGCPCASClient
             _logger.LogTrace($"Setting up a {typeof(CertificateAuthorityServiceClient).ToString()} using Application Default Credentials");
         }
 
-        _client = builder.Build();
+        try
+        {
+            _client = builder.Build();
+        }
+        catch (Exception ex) when (!string.IsNullOrEmpty(serviceAccountKey))
+        {
+            // Google's error text for a key it cannot use can repeat a field of the key (for example "Unrecognized
+            // credential type <the key's type value>"), and the toolkit logs a failed operation's exception with its text
+            // and inner exceptions. Neither is passed on, so nothing from the key reaches the Gateway or a log.
+            throw new InvalidOperationException(KeyNotUsableMessage(ex));
+        }
         _logger.MethodExit();
     }
 
     /// <summary>
+    /// The text thrown when Google cannot build a client from the configured service account key. It names the kind of
+    /// failure Google reported (the exception's type) and nothing from Google's message, which can quote the key.
+    /// </summary>
+    internal static string KeyNotUsableMessage(Exception googleFailure) =>
+        $"The ServiceAccountKey could not be used as a Google credential ({googleFailure.GetType().Name}). Google's error text is not shown because it can repeat part of the key. Check that the value is the JSON key file of a service account, as downloaded from GCP.";
+
+    /// <summary>
     /// Test-only constructor that injects a pre-built <see cref="CertificateAuthorityServiceClient"/> (real or
-    /// fake) instead of building a credentialed one, and starts enabled. Lets the sync loop be exercised
+    /// fake) instead of building a credentialed one. Lets the sync loop be exercised
     /// without GCP credentials. Not for production use.
     /// </summary>
     internal GCPCASClient(CertificateAuthorityServiceClient client, string projectId, string locationId, string caPool, string caId = "")
@@ -102,44 +117,11 @@ public class GCPCASClient : IGCPCASClient
         _locationId = locationId;
         _caPool = caPool;
         _caId = caId;
-        _clientIsEnabled = true;
     }
 
     public override string ToString()
     {
         return $"[locationId={_locationId} projectId={_projectId} caPool={_caPool} caId={_caId}]";
-    }
-
-    /// <summary>
-    /// Enables the <see cref="GCPCASClient"/> client. This must be called before any other operations are performed.
-    /// </summary>
-    /// <returns></returns>
-    public Task Enable()
-    {
-        _logger.MethodEntry();
-        if (!_clientIsEnabled)
-        {
-            _logger.LogDebug($"Enabling GCPCAS client {this.ToString()}");
-            _clientIsEnabled = true;
-        }
-        _logger.MethodExit();
-        return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// Disables the <see cref="GCPCASClient"/> client. After this is called, no further operations can be performed until <see cref="Enable"/> is called.
-    /// </summary>
-    /// <returns></returns>
-    public Task Disable()
-    {
-        _logger.MethodEntry();
-        if (_clientIsEnabled)
-        {
-            _logger.LogDebug($"Disabling GCPCAS client {this.ToString()}");
-            _clientIsEnabled = false;
-        }
-        _logger.MethodExit();
-        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -152,7 +134,6 @@ public class GCPCASClient : IGCPCASClient
     public async Task ValidateConnection(CancellationToken cancelToken)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
 
         // Only the token is set: retry and timeout stay the SDK defaults (CallSettings merge leaves them alone).
         CallSettings settings = CallSettings.FromCancellationToken(cancelToken);
@@ -219,7 +200,6 @@ public class GCPCASClient : IGCPCASClient
     public async IAsyncEnumerable<AnyCAPluginCertificate> ListIssuedCertificates(DateTime? issuedAfter, [EnumeratorCancellation] CancellationToken cancelToken)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
 
         _logger.LogTrace($"Setting up {typeof(ListCertificatesRequest).ToString()} with {this.ToString()}");
 
@@ -380,7 +360,6 @@ public class GCPCASClient : IGCPCASClient
     public async Task<int> DownloadAllIssuedCertificates(BlockingCollection<AnyCAPluginCertificate> certificatesBuffer, CancellationToken cancelToken, DateTime? issuedAfter = null)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
 
         if (certificatesBuffer == null)
         {
@@ -420,7 +399,6 @@ public class GCPCASClient : IGCPCASClient
     public async Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId, CancellationToken cancelToken)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
 
         _logger.LogDebug($"Downloading certificate with ID {certificateId} {this.ToString()}");
 
@@ -598,7 +576,6 @@ public class GCPCASClient : IGCPCASClient
         try
         {
             _logger.MethodEntry();
-            EnsureClientIsEnabled();
 
             CreateCertificateRequest request = createCertificateRequestBuilder.Build(_locationId, _projectId, _caPool, _caId);
 
@@ -665,7 +642,6 @@ public class GCPCASClient : IGCPCASClient
     public Task RevokeCertificate(string certificateId, RevocationReason reason, CancellationToken cancelToken)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
 
         _logger.LogDebug($"Revoking certificate with ID {certificateId} for reason {reason.ToString()} {this.ToString()}");
 
@@ -723,7 +699,6 @@ public class GCPCASClient : IGCPCASClient
     public async Task<List<string>> GetTemplates(CancellationToken cancelToken)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
 
         _logger.LogDebug($"Getting Certificate Templates from GCP CA Service for Project: {_projectId}, Location: {_locationId}");
         LocationName location = new LocationName(_projectId, _locationId);
@@ -757,14 +732,5 @@ public class GCPCASClient : IGCPCASClient
         templateStrings.Add(GCPCASPluginConfig.NoTemplateName);
 
         return templateStrings;
-    }
-
-    private void EnsureClientIsEnabled()
-    {
-        if (!_clientIsEnabled)
-        {
-            _logger.LogWarning("GCPCASClient client is disabled - throwing");
-            throw new Exception("GCPCASClient is disabled");
-        }
     }
 }

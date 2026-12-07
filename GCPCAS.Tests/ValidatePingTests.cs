@@ -132,15 +132,15 @@ public class ValidatePingTests
     }
 
     [Fact]
-    public async Task Validate_EnabledCa_ThroughTheInjectedClient_EnablesItAndChecksOnce()
+    public async Task Validate_EnabledCa_ThroughTheInjectedClient_ChecksOnce()
     {
+        // Until the M8 fixes this was ..._EnablesItAndChecksOnce and also counted Enable(), which no longer exists.
         var client = new CountingClient();
         IAnyCAPlugin plugin = new GCPCASCAPlugin(client);
 
         await plugin.ValidateCAConnectionInfo(Data());
 
         Assert.Equal(1, client.ValidateCalls);
-        Assert.Equal(1, client.EnableCalls);
     }
 
     [Fact]
@@ -252,7 +252,6 @@ public class ValidatePingTests
         Assert.Equal(new[] { "from-live", "Default" }, gateway.GetProductIds());   // still the live client
         await gateway.Ping();
         Assert.Equal(1, live.ValidateCalls);                                        // and Ping still uses it
-        Assert.Equal(1, candidate.EnableCalls);                                      // the candidate was enabled once, only to be checked
     }
 
     [Fact]

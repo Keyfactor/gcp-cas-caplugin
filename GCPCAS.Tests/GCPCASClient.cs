@@ -44,7 +44,6 @@ public class ClientTests
         IntegrationTestingFact env = new();
 
         IGCPCASClient client = new GCPCASClient(env.LocationId, env.ProjectId, env.CAPool, env.CAId);
-        client.Enable();
 
         // Act
         List<string> templates = client.GetTemplates(CancellationToken.None).Result;
@@ -60,7 +59,6 @@ public class ClientTests
         IntegrationTestingFact env = new();
 
         IGCPCASClient client = new GCPCASClient(env.LocationId, env.ProjectId, env.CAPool, env.CAId);
-        client.Enable();
 
         BlockingCollection<AnyCAPluginCertificate> certificates = new();
 
@@ -76,7 +74,6 @@ public class ClientTests
         IntegrationTestingFact env = new();
 
         IGCPCASClient client = new GCPCASClient(env.LocationId, env.ProjectId, env.CAPool, env.CAId);
-        client.Enable();
 
         BlockingCollection<AnyCAPluginCertificate> certificates = new();
 
@@ -94,7 +91,6 @@ public class ClientTests
         IntegrationTestingFact env = new();
 
         GCPCASClient client = new GCPCASClient(env.LocationId, env.ProjectId, env.CAPool, env.CAId);
-        client.Enable();
 
         // Create a CSR
         string subject = "CN=Test Subject";

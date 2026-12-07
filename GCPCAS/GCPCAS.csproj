@@ -19,7 +19,6 @@
 		<PackageReference Include="Keyfactor.CAPlugin.Toolkit.Abstractions" />
 		<PackageReference Include="Keyfactor.CAPlugin.Toolkit.Config" />
 		<PackageReference Include="Keyfactor.CAPlugin.Toolkit.Gateway" />
-		<PackageReference Include="Keyfactor.CAPlugin.Toolkit.Logging" />
 		<PackageReference Include="Keyfactor.Logging" />
 		<PackageReference Include="Keyfactor.PKI" />
 		<PackageReference Include="System.Security.Cryptography.Pkcs" />

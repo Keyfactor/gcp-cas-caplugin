@@ -400,25 +400,30 @@ public class ConfigBindingTests : IDisposable
     [Fact]
     public void Initialize_DisabledCa_BuildsNoClientAndValidatesNothing()
     {
+        // Until the M8 fixes this counted Enable()/Disable() calls on an injected client; the client has no enabled flag
+        // any more, so "builds no client" is counted at the factory instead.
+        int built = 0;
         var client = new RecordingClient();
-        var plugin = new GCPCASCAPlugin(client);
+        var plugin = new GCPCASCAPlugin { ClientFactory = _ => { built++; return client; } };
 
-        // Required fields empty, but disabled: no exception, injected client untouched.
+        // Required fields empty, but disabled: no exception, no client, nothing validated.
         plugin.Initialize(new Provider(new Dictionary<string, object> { ["Enabled"] = false }), null!);
 
-        Assert.Equal(0, client.EnableCalls);
-        Assert.Equal(0, client.DisableCalls);
+        Assert.Equal(0, built);
+        Assert.Equal(0, client.ValidateCalls);
     }
 
     [Fact]
-    public void Initialize_EnabledCa_UsesTheInjectedClientAndEnablesIt()
+    public async Task Initialize_EnabledCa_UsesTheInjectedClient()
     {
+        // Until the M8 fixes this was ..._UsesTheInjectedClientAndEnablesIt and counted Enable(), which no longer exists.
         var client = new RecordingClient();
-        var plugin = new GCPCASCAPlugin(client);
+        IAnyCAPlugin plugin = new GCPCASCAPlugin(client);
 
         plugin.Initialize(new Provider(Valid()), null!);
+        await plugin.Ping();
 
-        Assert.Equal(1, client.EnableCalls);
+        Assert.Equal(1, client.ValidateCalls);
     }
 
     [Fact]
@@ -437,14 +442,14 @@ public class ConfigBindingTests : IDisposable
     [Fact]
     public void Initialize_MissingEnabled_IsEnabled_Decided()
     {
-        var client = new RecordingClient();
-        var plugin = new GCPCASCAPlugin(client);
+        int built = 0;
+        var plugin = new GCPCASCAPlugin { ClientFactory = _ => { built++; return new RecordingClient(); } };
         var data = Valid();
         data.Remove("Enabled");
 
         plugin.Initialize(new Provider(data), null!);
 
-        Assert.Equal(1, client.EnableCalls);   // old code: bound false, so no client and no Enable()
+        Assert.Equal(1, built);   // old code: bound false, so no client was built (counted with Enable() until the M8 fixes)
     }
 
     [Fact]

@@ -12,10 +12,13 @@
     - A number given for a text setting is used as its text instead of refusing the configuration.
     - A refused configuration lists every problem in one message.
     - Testing or saving the CA connection no longer replaces the running configuration or client. New settings take effect when the Gateway initializes the plugin.
+    - A `ServiceAccountKey` that Google cannot use is reported as `The ServiceAccountKey could not be used as a Google credential (...)`. Google's own error text is no longer passed on, because it can quote part of the key.
+    - If the GCP client cannot be built when the plugin is initialized (for example because Application Default Credentials are not yet available), the next operation tries again instead of failing until the Gateway re-initializes the plugin.
   - Enrollment
     - Fixed: a `CertificateLifetimeDays` that is not a whole number (including an empty value) no longer requests a 0-day certificate. The 365-day default is kept and the result message says the value was ignored.
     - A product ID that is not in the plugin's product list is refused before GCP is called, with `Unknown product '<id>'. Available products: ...`. The comparison ignores case. If the template list cannot be read the check is skipped with a warning.
     - A request that cannot be read as a certificate request, or whose signature does not verify, is refused before GCP is called.
+    - A subject that is not a valid distinguished name (for example `CN=a, b`, text with no `=`, an unclosed quote or a trailing backslash) is refused before GCP is called, with `The subject '<subject>' is not a valid distinguished name: <reason>`. Previously the plugin issued the certificate with whatever parts of the subject it could read. The refusal, including the subject, is also logged at Information.
     - On a disabled CA, enrollment returns a failed result with `The CA plugin is disabled (Enabled=false). Enable it in the CA configuration.` instead of an unhandled error.
   - Products
     - The product (template) list is cached for five minutes. A template created in GCP can take that long to appear in the Gateway's list; enrolling with it works at once.

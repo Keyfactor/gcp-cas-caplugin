@@ -60,6 +60,9 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
 {
     ILogger _logger = LogHandler.GetClassLogger<GCPCASCAPlugin>();
     IGCPCASClient Client { get; set; }
+    /// <summary>The configuration <see cref="Client"/> was built for; a client built for another one is never used.</summary>
+    private GCPCASConfig _clientConfig;
+    private readonly object _clientLock = new object();
     private bool _gcpCasClientWasInjected = false;
     private Func<GCPCASConfig, IGCPCASClient> _clientFactory = config =>
         new GCPCASClient(config.LocationId, config.ProjectId, config.CAPool, config.CAId, config.ServiceAccountKey);
@@ -71,10 +74,8 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
 
     public GCPCASCAPlugin(IGCPCASClient client)
     {
-        _logger.MethodEntry();
         Client = client;
         _gcpCasClientWasInjected = true;
-        _logger.MethodExit();
     }
 
     /// <summary>
@@ -99,13 +100,41 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     }
 
     /// <summary>
+    /// The live client for <paramref name="config"/>, the configuration the base class hands every hook: the one built for
+    /// that configuration, or a new one built now and kept for the next call. So there is one gRPC client per
+    /// configuration, not one per call; a client built for an earlier configuration is never used for a later one; and when
+    /// building failed at <see cref="Initialize"/> (for example Application Default Credentials not yet available) the
+    /// next operation tries again, and its failure is that operation's. An injected client is always used as it is.
+    /// </summary>
+    private IGCPCASClient LiveClient(GCPCASConfig config)
+    {
+        if (_gcpCasClientWasInjected)
+        {
+            return Client;
+        }
+
+        lock (_clientLock)
+        {
+            if (Client != null && ReferenceEquals(_clientConfig, config))
+            {
+                return Client;
+            }
+
+            IGCPCASClient client = CreateClient(config);
+            Client = client;
+            _clientConfig = config;
+            return client;
+        }
+    }
+
+    /// <summary>
     /// Initialize runs the base class's, which binds and logs the settings and keeps them for every hook; the plugin then
-    /// builds the one live client as it always has, and still throws <see cref="ArgumentException"/> for a configuration
-    /// that is refused (the base class would only report it from each operation; tests pin the throw).
+    /// builds the live client as it always has, and still throws <see cref="ArgumentException"/> for a configuration
+    /// that is refused (the base class would only report it from each operation; tests pin the throw). A failure to build
+    /// the client is thrown here as well, as it always was.
     /// </summary>
     public new void Initialize(IAnyCAPluginConfigProvider configProvider, ICertificateDataReader certificateDataReader)
     {
-        _logger.MethodEntry();
         base.Initialize(configProvider, certificateDataReader);
 
         GCPCASConfig config = CurrentConfig;
@@ -114,18 +143,13 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
             throw new ArgumentException(string.Join(" ", ConfigurationErrors));
         }
 
-        _logger.LogTrace($"Initialize - bound configuration: {Redactor.LogSafe(config)}");
-
         if (!config.Enabled)
         {
             _logger.LogWarning($"The CA is currently in the Disabled state. It must be Enabled to perform operations. Skipping config validation and GCPCASClient creation...");
-            _logger.MethodExit();
             return;
         }
 
-        Client = CreateClient(config);
-        Client.Enable();
-        _logger.MethodExit();
+        LiveClient(config);
     }
 
     /// <summary>
@@ -135,12 +159,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     /// <c>String</c> (not <c>Secret</c>), have no default (not <c>""</c>) and a longer description. <c>AnnotationType</c>
     /// accepts only String, Bool and Number and <c>AnnotationDefault</c> is text.
     /// </summary>
-    public new Dictionary<string, PropertyConfigInfo> GetCAConnectorAnnotations()
-    {
-        _logger.MethodEntry();
-        _logger.MethodExit();
-        return GCPCASPluginConfig.GetPluginAnnotations();
-    }
+    public new Dictionary<string, PropertyConfigInfo> GetCAConnectorAnnotations() => GCPCASPluginConfig.GetPluginAnnotations();
 
     /// <summary>
     /// Hand-written on purpose (M5 run 7, baseline section 3). The base class builds these from <c>ProductConfigType</c>,
@@ -148,12 +167,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     /// <c>CertificateLifetimeDays</c> that is not a whole number is refused (found by running) although the owner decided it
     /// keeps 365 days and warns. Its default would also be the text <c>"365"</c> where the Gateway has always had the number 365.
     /// </summary>
-    public new Dictionary<string, PropertyConfigInfo> GetTemplateParameterAnnotations()
-    {
-        _logger.MethodEntry();
-        _logger.MethodExit();
-        return GCPCASPluginConfig.GetTemplateParameterAnnotations();
-    }
+    public new Dictionary<string, PropertyConfigInfo> GetTemplateParameterAnnotations() => GCPCASPluginConfig.GetTemplateParameterAnnotations();
 
     /// <summary>
     /// The product (template) ids the Gateway is offered: what the client lists, in the API's order, for the project and
@@ -172,8 +186,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
             return null;
         }
 
-        IGCPCASClient client = Client ?? CreateClient(config);
-        return await client.GetTemplates(ct);
+        return await LiveClient(config).GetTemplates(ct);
     }
 
     /// <summary>
@@ -184,8 +197,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     /// </summary>
     protected override async Task PingAsync(GCPCASConfig config, CancellationToken ct)
     {
-        IGCPCASClient client = Client ?? CreateClient(config);
-        await client.ValidateConnection(ct);
+        await LiveClient(config).ValidateConnection(ct);
     }
 
     /// <summary>
@@ -195,9 +207,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     /// </summary>
     protected override async Task ValidateAsync(GCPCASConfig config, CancellationToken ct)
     {
-        IGCPCASClient client = CreateClient(config);
-        await client.Enable();
-        await client.ValidateConnection(ct);
+        await CreateClient(config).ValidateConnection(ct);
     }
 
     /// <summary>
@@ -208,8 +218,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     /// </summary>
     protected override async Task<CaCertificateRecord> GetRecordAsync(GCPCASConfig config, string id, CancellationToken ct)
     {
-        IGCPCASClient client = Client ?? CreateClient(config);
-        AnyCAPluginCertificate found = await client.DownloadCertificate(id, ct);
+        AnyCAPluginCertificate found = await LiveClient(config).DownloadCertificate(id, ct);
         _pemOfThisCall.Value?.Remember(found.Certificate);
         return RecordFrom(found);
     }
@@ -295,7 +304,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     /// </summary>
     protected override async IAsyncEnumerable<CaCertificateRecord> ListCertificatesAsync(GCPCASConfig config, SyncContext context, [EnumeratorCancellation] CancellationToken ct)
     {
-        IGCPCASClient client = Client ?? CreateClient(config);
+        IGCPCASClient client = LiveClient(config);
         DateTime? since = context.Since?.UtcDateTime;
         await foreach (AnyCAPluginCertificate found in client.ListIssuedCertificates(since, ct))
         {
@@ -379,7 +388,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     /// </summary>
     private async Task<EnrollOutcome> EnrollLikeBeforeAsync(EnrollContext<GCPCASConfig> ctx, CancellationToken ct)
     {
-        IGCPCASClient client = Client ?? CreateClient(ctx.Config);
+        IGCPCASClient client = LiveClient(ctx.Config);
 
         // The product (template) as the Gateway passed it to Enroll, when it is known: the context's copy of the parameters is
         // case-insensitive and leaves out parameters whose value is null, which the old code saw (a null
@@ -491,7 +500,6 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     /// </summary>
     protected override async Task RevokeAsync(GCPCASConfig config, string id, string hexSerial, int reason, CancellationToken ct)
     {
-        IGCPCASClient client = Client ?? CreateClient(config);
-        await client.RevokeCertificate(id, GcpReasons.Resolve(reason), ct);
+        await LiveClient(config).RevokeCertificate(id, GcpReasons.Resolve(reason), ct);
     }
 }

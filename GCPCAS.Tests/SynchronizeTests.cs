@@ -755,23 +755,6 @@ public class SynchronizeTests : IDisposable
     }
 
     [Fact]
-    public async Task FailureBeforeTheDownloadStarts_TheClientIsDisabled_BufferIsStillCompleted()
-    {
-        var fake = FakeWith(Issued("a-1", _pem));
-        Outcome result = await Run(async () =>
-        {
-            var (plugin, client) = Make(fake);
-            await client.Disable(); // test setup only: the old EnsureClientIsEnabled failure
-            return (IAnyCAPlugin)plugin;
-        });
-
-        Assert.NotNull(result.Error);
-        Assert.Equal("GCPCASClient is disabled", result.Error!.Message);
-        Assert.True(result.Buffer.IsAddingCompleted);
-        Assert.Empty(fake.Requests);
-    }
-
-    [Fact]
     public async Task Cancelled_BeforeTheCall_OperationCanceledException_NoCallToGcp_BufferCompleted()
     {
         // Old: the list request was still made and then stopped. Now the toolkit sees the token first and makes no call.
