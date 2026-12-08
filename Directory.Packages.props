@@ -3,7 +3,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- Every Keyfactor.CAPlugin.Toolkit.* package uses this one version. -->
-    <CAPluginToolkitVersion>0.1.0-preview.13</CAPluginToolkitVersion>
+    <CAPluginToolkitVersion>0.1.0-preview.14</CAPluginToolkitVersion>
   </PropertyGroup>
 
   <ItemGroup Label="Toolkit">
