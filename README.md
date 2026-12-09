@@ -423,7 +423,7 @@ This test validates that **Keyfactor Command** can enroll a certificate with **m
    - DNS: `differentsans.com`
    - IP: `127.0.0.1`
    - IP: `127.0.0.2`
-   - Email: `bhill@keyfactor.com`
+   - Email: `user@example.com`
 4. Select **Direct Download** as the Certificate Delivery Format.
 5. Click **Enroll**.
 6. Verify the certificate issuance in **Keyfactor Command**.
@@ -506,7 +506,7 @@ This test validates that when using **Keyfactor's Windows Enrollment Gateway**, 
    - **Major Version Number:** 100
    - **Minor Version Number:** 10
    - **Key Usage:** Digital Signature, Key Encipherment
-   - **Subject Alternative Name (SAN):** Includes `kfadmin@Command.local` and `bhill@keyfactor.com`
+   - **Subject Alternative Name (SAN):** Includes `kfadmin@command.test` and `user@example.com`
    - **SHA-256 Fingerprint:** `f917786fa2519d277238cb2da06b457a771562aad3ded1729b6c9ffde0d65ee`
 9. Validate the certificate details in **Google Private CA** to confirm it was correctly registered.
 
