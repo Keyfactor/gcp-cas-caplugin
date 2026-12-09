@@ -18,6 +18,8 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using Keyfactor.AnyGateway.Extensions;
@@ -230,6 +232,10 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
         public string Pem;
         /// <summary>What the Gateway passed to <c>Enroll</c>, for the enrollment hooks (the context's copy is normalized, see <see cref="EnrollLikeBeforeAsync"/>).</summary>
         public EnrollmentProductInfo ProductInfo;
+        /// <summary>Set by <see cref="Enroll"/>: the toolkit's record check is then the check of a certificate just issued.</summary>
+        public bool Enrolling;
+        /// <summary>Set by <see cref="GetSingleRecord"/>: the toolkit's record check is then the check of one record the Gateway asked for.</summary>
+        public bool GettingRecord;
         public void Remember(string pem) { Seen = true; Pem = pem; }
     }
 
@@ -243,7 +249,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     /// </summary>
     public new async Task<AnyCAPluginCertificate> GetSingleRecord(string caRequestID)
     {
-        var holder = new PemHolder();
+        var holder = new PemHolder { GettingRecord = true };
         _pemOfThisCall.Value = holder;
         try
         {
@@ -306,10 +312,103 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     {
         IGCPCASClient client = LiveClient(config);
         DateTime? since = context.Since?.UtcDateTime;
-        await foreach (AnyCAPluginCertificate found in client.ListIssuedCertificates(since, ct))
+        await foreach (ListedCertificate listed in client.ListForToolkitSync(since, ct))
         {
-            yield return RecordFrom(found);
+            CaCertificateRecord record = RecordFrom(listed.Certificate);
+            if (listed.IssuerCaId != null)
+            {
+                _issuingCa.AddOrUpdate(record, listed.IssuerCaId);
+            }
+            yield return record;
         }
+    }
+
+    // The issuing CA of each listed record, for SyncScopeOf. Weak, so a record the sync engine is done with is not kept.
+    private readonly ConditionalWeakTable<CaCertificateRecord, string> _issuingCa = new ConditionalWeakTable<CaCertificateRecord, string>();
+
+    /// <summary>
+    /// The toolkit's end-of-sync summary counts each issuing CA separately ("By scope: ca-1 emitted=... skipped=..."), so a CA
+    /// that returned nothing (for example one the service account cannot reach) shows up as missing from the line.
+    /// </summary>
+    protected override string SyncScopeOf(CaCertificateRecord record) =>
+        _issuingCa.TryGetValue(record, out string caId) ? caId : null;
+
+    /// <summary>The counts of one synchronization for the <c>[SYNC-DIAG] Handed</c> line, which the client logged before the toolkit took over the subject guard.</summary>
+    private sealed class SyncRun
+    {
+        public int Handed;
+        public int Skipped;
+    }
+
+    private readonly AsyncLocal<SyncRun> _syncRun = new AsyncLocal<SyncRun>();
+
+    /// <summary>
+    /// The plugin's subject guard, run by the toolkit for every record it is about to give the Gateway: in synchronization, in
+    /// get-record and on a certificate just issued. The decision is the one the client's guard has always made (the same
+    /// <see cref="GCPCASClient.GatewayCanParseSubject"/>), and in synchronization the same <c>[SYNC-SKIP]</c> Error line is logged,
+    /// byte for byte. Because the toolkit makes the call, the record is also counted and named in its end-of-sync summary
+    /// (skip reason <c>gateway-incompatible</c>). The toolkit's own check (<c>SubjectSkipPattern</c>) runs after it.
+    /// </summary>
+    /// <remarks>
+    /// Text that is not a readable certificate is refused in synchronization, as before. In get-record and enrollment it is left
+    /// to the base class, which refuses it as it did before this check existed; toolkit 0.1.0-preview.19 does that itself for
+    /// enrollment.
+    /// </remarks>
+    protected override RecordRejection CheckRecordForGateway(GCPCASConfig config, CaCertificateRecord record)
+    {
+        PemHolder holder = _pemOfThisCall.Value;
+        bool enrolling = holder?.Enrolling == true;
+        bool gettingRecord = holder?.GettingRecord == true;
+        bool syncing = !enrolling && !gettingRecord;
+
+        if (!GCPCASClient.GatewayCanParseSubject(record.Certificate, out string subject, out string reason))
+        {
+            if (subject == null && !syncing)
+            {
+                return null;
+            }
+            if (syncing)
+            {
+                _logger.LogError($"[SYNC-SKIP] Skipping certificate {record.CaRequestId} - its subject would fail the AnyCA Gateway X509Name parse and abort the sync. Subject='{subject}', reason: {reason}");
+                if (_syncRun.Value != null) Interlocked.Increment(ref _syncRun.Value.Skipped);
+            }
+            else if (gettingRecord)
+            {
+                _logger.LogError($"[SYNC-SKIP] Refusing to return certificate {record.CaRequestId} - its subject would fail the AnyCA Gateway X509Name parse. Subject='{subject}', reason: {reason}");
+            }
+            return new RecordRejection(SkipReason.GatewayIncompatible,
+                subject == null ? $"the certificate could not be read: {reason}" : $"subject '{subject}' cannot be read by the Gateway: {reason}");
+        }
+
+        RecordRejection rejection = base.CheckRecordForGateway(config, record);
+        if (rejection != null && syncing && _syncRun.Value != null)
+        {
+            Interlocked.Increment(ref _syncRun.Value.Skipped);
+        }
+        return rejection;
+    }
+
+    /// <summary>
+    /// The toolkit's check of a subject before GCP is asked for a certificate, made on the subject in the form a certificate
+    /// would carry it. The plugin builds the subject it sends GCP with its own parser (<see cref="SubjectParser"/>), which
+    /// accepts text .NET cannot read ("CN=a,,O=b", "PC=..."); that text is not checked (check-issued covers what GCP issues).
+    /// Text .NET can read is checked after a round trip through DER, because .NET echoes the input as the name's text
+    /// ("CN=a;O=b" stays "CN=a;O=b", which the Gateway's parser refuses, while the certificate carries "CN=a, O=b").
+    /// Toolkit 0.1.0-preview.18 checks the text as given and would refuse requests that have always been issued; remove this
+    /// override once the toolkit does the same itself.
+    /// </summary>
+    protected override RecordRejection CheckSubjectForGateway(GCPCASConfig config, string dotNetSubject)
+    {
+        string asCertificateCarriesIt;
+        try
+        {
+            asCertificateCarriesIt = new X500DistinguishedName(new X500DistinguishedName(dotNetSubject).RawData).Name;
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+        return base.CheckSubjectForGateway(config, asCertificateCarriesIt);
     }
 
     /// <summary>
@@ -334,10 +433,21 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
         }
 
         DateTimeOffset? since = lastSync.HasValue ? new DateTimeOffset(lastSync.Value.ToUniversalTime()) : null;
-        await SyncBuffer.ProduceAsync(
-            blockingBuffer,
-            add => SynchronizeCoreAsync(record => add(ForGateway(record)), since, fullSync, cancelToken),
-            cancelToken);
+        var run = new SyncRun();
+        _syncRun.Value = run;
+        try
+        {
+            await SyncBuffer.ProduceAsync(
+                blockingBuffer,
+                add => SynchronizeCoreAsync(record => { add(ForGateway(record)); Interlocked.Increment(ref run.Handed); }, since, fullSync, cancelToken),
+                cancelToken);
+        }
+        finally
+        {
+            _syncRun.Value = null;
+            // The line the client logged when it ran the guard itself; the text is unchanged.
+            _logger.LogInformation($"[SYNC-DIAG] Handed {run.Handed} certificate(s) to the AnyCA Gateway buffer; skipped {run.Skipped} certificate(s) with subjects the gateway cannot parse. Review the per-record [SYNC-DIAG]/[SYNC-SKIP] lines above for details.");
+        }
     }
 
     /// <summary>The Gateway's certificate for a record: the values <see cref="RecordFrom"/> put in, as the old code gave them.</summary>
@@ -374,6 +484,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     protected override IEnumerable<KeyValuePair<string, string>> DiagnosticFacts(GCPCASConfig config) => new[]
     {
         new KeyValuePair<string, string>("SubjectGuard", "BouncyCastle X509Name with Keyfactor.PKI OIDLookup (gateway name table)"),
+        new KeyValuePair<string, string>("SubjectSkipPattern", string.IsNullOrWhiteSpace(config?.SubjectSkipPattern) ? "(off)" : config.SubjectSkipPattern),
     };
 
     /// <summary>The old code applied no rule to a key before the CA was called (the CSR was never parsed), so none is applied now.</summary>
@@ -469,7 +580,7 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     {
         new CreateCertificateRequestBuilder().WithRequestFormat(requestFormat);
 
-        var holder = new PemHolder { ProductInfo = productInfo };
+        var holder = new PemHolder { ProductInfo = productInfo, Enrolling = true };
         _pemOfThisCall.Value = holder;
         try
         {

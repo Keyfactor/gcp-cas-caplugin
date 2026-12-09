@@ -375,15 +375,15 @@ public class ConfigBindingTests : IDisposable
     // ---- Which settings are offered -------------------------------------------------------------------------------------
 
     [Fact]
-    public void OnlyTheSixSettingsTheGatewayHasAlwaysSeenAreOffered_InTheOldOrder()
+    public void TheSixSettingsTheGatewayHasAlwaysSeen_InTheOldOrder_ThenSubjectSkipPattern()
     {
-        Assert.Equal(6, SettingSchema.For<GCPCASConfig>().Count());
+        Assert.Equal(7, SettingSchema.For<GCPCASConfig>().Count());
 
         // The annotation members are read by their serialized names (Name, Hidden): the XML documentation does not list
         // ConfigAnnotation's members (see "Toolkit gaps" in the stage M2 report).
         var annotations = SettingSchema.Annotations(typeof(GCPCASConfig)).Select(a => JsonSerializer.SerializeToElement(a, a.GetType())).ToList();
-        Assert.Equal(new[] { "LocationId", "ProjectId", "CAPool", "CAId", "Enabled", "ServiceAccountKey" }, annotations.Select(a => a.GetProperty("Name").GetString()).ToArray());
-        Assert.Equal(new[] { false, false, false, false, false, true }, annotations.Select(a => a.GetProperty("Hidden").GetBoolean()).ToArray());
+        Assert.Equal(new[] { "LocationId", "ProjectId", "CAPool", "CAId", "Enabled", "ServiceAccountKey", "SubjectSkipPattern" }, annotations.Select(a => a.GetProperty("Name").GetString()).ToArray());
+        Assert.Equal(new[] { false, false, false, false, false, true, false }, annotations.Select(a => a.GetProperty("Hidden").GetBoolean()).ToArray());
     }
 
     [Fact]
@@ -504,7 +504,7 @@ public class ConfigBindingTests : IDisposable
     {
         var annotations = new GCPCASCAPlugin(new RecordingClient()).GetCAConnectorAnnotations();
 
-        Assert.Equal(new[] { "LocationId", "ProjectId", "CAPool", "CAId", "Enabled", "ServiceAccountKey" }, annotations.Keys.ToArray());
+        Assert.Equal(new[] { "LocationId", "ProjectId", "CAPool", "CAId", "Enabled", "ServiceAccountKey", "SubjectSkipPattern" }, annotations.Keys.ToArray());
         AssertAnnotation(annotations["LocationId"], GCPCASPluginConfig.ConfigDescriptions.LocationId, false, "", "String");
         AssertAnnotation(annotations["ProjectId"], GCPCASPluginConfig.ConfigDescriptions.ProjectId, false, "", "String");
         AssertAnnotation(annotations["CAPool"], GCPCASPluginConfig.ConfigDescriptions.CAPool, false, "", "String");

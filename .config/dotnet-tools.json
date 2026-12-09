@@ -3,7 +3,7 @@
   "isRoot": true,
   "tools": {
     "keyfactor.caplugin.toolkit.manifest": {
-      "version": "0.1.0-preview.13",
+      "version": "0.1.0-preview.18",
       "commands": ["caplugin-manifest"]
     }
   }

@@ -391,7 +391,7 @@ public class ValidatePingTests
 
         Assert.Equal(new[] { "t1", "Default" }, gateway.GetProductIds());
         Assert.Equal(50, await gateway.Revoke("id", "00", 5));
-        Assert.Equal(new[] { "LocationId", "ProjectId", "CAPool", "CAId", "Enabled", "ServiceAccountKey" }, gateway.GetCAConnectorAnnotations().Keys.ToArray());
+        Assert.Equal(new[] { "LocationId", "ProjectId", "CAPool", "CAId", "Enabled", "ServiceAccountKey", "SubjectSkipPattern" }, gateway.GetCAConnectorAnnotations().Keys.ToArray());
         Assert.Equal("Boolean", gateway.GetCAConnectorAnnotations()["Enabled"].Type);
     }
 

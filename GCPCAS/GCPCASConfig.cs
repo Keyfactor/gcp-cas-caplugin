@@ -37,7 +37,7 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS;
 [SettingOverride(nameof(TraceHttp), Remove = true)]
 [SettingOverride(nameof(MaxExtraWorkPerSync), Remove = true)]
 [SettingOverride(nameof(EnableExperimentalFeatures), Remove = true)]
-[SettingOrder("LocationId", "ProjectId", "CAPool", "CAId", "Enabled", "ServiceAccountKey")]
+[SettingOrder("LocationId", "ProjectId", "CAPool", "CAId", "Enabled", "ServiceAccountKey", "SubjectSkipPattern")]
 public sealed class GCPCASConfig : PluginConfigBase
 {
     // LocationId, ProjectId and CAPool are required while the plugin is enabled. They are not marked Required = true

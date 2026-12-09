@@ -31,6 +31,10 @@
     - Synchronization reads ahead at most 256 records, so a slow Gateway slows the listing down. A run stops if a quarter of at least 50 records cannot be handed to the Gateway.
     - A synchronization that is cancelled before it starts makes no call to GCP.
     - Fixed the sync subject guard wrongly skipping valid certificates whose subject has a state (`S=`) or given name (`G=`). It parsed with BouncyCastle's default name table, which rejects those with `Unknown object id - S`; it now parses with the Gateway's own table (Keyfactor.PKI `OIDLookup`), as 1.3.6 does.
+    - New CA setting `SubjectSkipPattern` (from the toolkit, toolkit 0.1.0-preview.18): a .NET regular expression. Certificates whose subject matches are skipped in synchronization and refused by record lookup. The Gateway form prefills `\` (skip subjects containing a backslash); a blank value turns the pattern off. 1.3's own setting of the same name skipped by default when the field was absent.
+    - The sync subject guard is now run by the toolkit, so each skipped certificate is also counted in the end-of-sync summary (reason `gateway-incompatible`, with example request IDs) and broken down by issuing CA. The `[SYNC-SKIP]` and `[SYNC-DIAG] Handed ...` lines are unchanged.
+    - Record lookup refuses a certificate whose subject the Gateway cannot parse, logging `[SYNC-SKIP] Refusing to return certificate ...`.
+    - Enrollment refuses a request before GCP is called when the subject, in the form the certificate would carry it, is one the Gateway cannot parse or matches `SubjectSkipPattern`.
   - Logging
     - Each operation logs a start and end line at Information with its duration and a correlation id (for example `[enroll:<n>] begin`), its steps at Debug, and a failure at Error with the step that failed. The former Trace flow diagram, `Entered`/`Leaving` lines and several operation-specific messages are gone or reworded; log searches for the old wording need updating.
     - The configuration is logged in one line with `ServiceAccountKey` masked. The key is also masked in every later log line.

@@ -5,7 +5,7 @@
          from there; it pins its own package versions, so central management is off for anything under that folder (NU1008 otherwise). -->
     <ManagePackageVersionsCentrally Condition="!$(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)doctooldotnet', StringComparison.OrdinalIgnoreCase))">true</ManagePackageVersionsCentrally>
     <!-- Every Keyfactor.CAPlugin.Toolkit.* package uses this one version. -->
-    <CAPluginToolkitVersion>0.1.0-preview.17</CAPluginToolkitVersion>
+    <CAPluginToolkitVersion>0.1.0-preview.18</CAPluginToolkitVersion>
   </PropertyGroup>
 
   <ItemGroup Label="Toolkit">

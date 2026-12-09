@@ -85,6 +85,13 @@ public interface IGCPCASClient
     IAsyncEnumerable<AnyCAPluginCertificate> ListIssuedCertificates(DateTime? issuedAfter, CancellationToken cancelToken)
         => throw new NotSupportedException($"{GetType().Name} does not list certificates for synchronization.");
     /// <summary>
+    /// The listing the toolkit's synchronization reads (<see cref="GCPCASClient.ListForToolkitSync"/>): the subject guard is left to
+    /// the plugin, and each certificate comes with the id of the CA that issued it. The default body reads
+    /// <see cref="ListIssuedCertificates"/> with no issuer, so that existing test doubles keep compiling.
+    /// </summary>
+    IAsyncEnumerable<ListedCertificate> ListForToolkitSync(DateTime? issuedAfter, CancellationToken cancelToken)
+        => ListedCertificate.WithoutIssuer(ListIssuedCertificates(issuedAfter, cancelToken));
+    /// <summary>
     /// Enrolls a certificate using a configured <see cref="ICreateCertificateRequestBuilder"/> and returns the result.
     /// </summary>
     /// <param name="certificateRequestBuilder">
@@ -111,4 +118,16 @@ public interface IGCPCASClient
     /// </param>
     /// <returns></returns>
     Task RevokeCertificate(string certificateId, RevocationReason reason, CancellationToken cancelToken);
+}
+
+/// <summary>A listed certificate and the id of the GCP CA that issued it (null when GCP gives none).</summary>
+public sealed record ListedCertificate(AnyCAPluginCertificate Certificate, string IssuerCaId)
+{
+    internal static async IAsyncEnumerable<ListedCertificate> WithoutIssuer(IAsyncEnumerable<AnyCAPluginCertificate> certificates)
+    {
+        await foreach (AnyCAPluginCertificate certificate in certificates)
+        {
+            yield return new ListedCertificate(certificate, null);
+        }
+    }
 }

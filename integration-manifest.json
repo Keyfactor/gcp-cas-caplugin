@@ -36,6 +36,10 @@
         {
           "name": "ServiceAccountKey",
           "description": "Optional JSON service account key for GCP authentication. When provided, this is used instead of Application Default Credentials (ADC). This is recommended for containerized environments where mounting a credentials file is not practical. Leave empty to use ADC. Secret. Accepts the value itself (least preferred)."
+        },
+        {
+          "name": "SubjectSkipPattern",
+          "description": "A .NET regular expression matched against each certificate subject before the certificate is given to the Gateway. A matching certificate is skipped in synchronization and refused on enrollment, and logged by id. Blank turns it off. The suggested value matches any backslash: Gateway releases before 26.4 cannot read such a subject back, and one such certificate stops every later synchronization."
         }
       ],
       "enrollment_config": [

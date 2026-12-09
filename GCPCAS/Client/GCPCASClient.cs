@@ -199,6 +199,23 @@ public class GCPCASClient : IGCPCASClient
     /// <param name="cancelToken">Passed to the Google SDK as the only call setting.</param>
     public async IAsyncEnumerable<AnyCAPluginCertificate> ListIssuedCertificates(DateTime? issuedAfter, [EnumeratorCancellation] CancellationToken cancelToken)
     {
+        await foreach (ListedCertificate listed in ListCore(issuedAfter, applySubjectGuard: true, cancelToken))
+        {
+            yield return listed.Certificate;
+        }
+    }
+
+    /// <summary>
+    /// The same listing for the toolkit's synchronization: the same request, filter and CA filter, but the subject guard is not
+    /// applied here and no <c>[SYNC-DIAG] Handed</c> line is logged. The plugin applies the guard through the toolkit's record
+    /// check (so a skipped certificate is counted and named in the toolkit's end-of-sync summary) and logs those lines itself.
+    /// Each certificate comes with the id of the CA that issued it, for the summary's per-CA counts.
+    /// </summary>
+    public IAsyncEnumerable<ListedCertificate> ListForToolkitSync(DateTime? issuedAfter, CancellationToken cancelToken) =>
+        ListCore(issuedAfter, applySubjectGuard: false, cancelToken);
+
+    private async IAsyncEnumerable<ListedCertificate> ListCore(DateTime? issuedAfter, bool applySubjectGuard, [EnumeratorCancellation] CancellationToken cancelToken)
+    {
         _logger.MethodEntry();
 
         _logger.LogTrace($"Setting up {typeof(ListCertificatesRequest).ToString()} with {this.ToString()}");
@@ -264,7 +281,7 @@ public class GCPCASClient : IGCPCASClient
                     bool skippedByGuard;
                     try
                     {
-                        pluginCertificate = ConvertForSync(certificate, caFilter, out skippedByGuard);
+                        pluginCertificate = ConvertForSync(certificate, caFilter, applySubjectGuard, out skippedByGuard);
                     }
                     catch (Exception ex)
                     {
@@ -283,7 +300,7 @@ public class GCPCASClient : IGCPCASClient
 
                     numberOfCertificates++;
                     _logger.LogDebug($"Found Certificate with name {certificate.CertificateName.CertificateId} {this.ToString()}");
-                    yield return pluginCertificate;
+                    yield return new ListedCertificate(pluginCertificate, IssuingCaId(certificate));
                 }
 
                 _logger.LogTrace($"Fetched page {pageNumber} - Next Page Token: {response.NextPageToken}");
@@ -294,7 +311,8 @@ public class GCPCASClient : IGCPCASClient
         {
             // The buffer is not visible here any more (the toolkit owns it), so the count is the number handed on.
             _logger.LogDebug($"Fetched {numberOfCertificates} certificates from GCP over {pageNumber} pages.");
-            _logger.LogInformation($"[SYNC-DIAG] Handed {numberOfCertificates} certificate(s) to the AnyCA Gateway buffer; skipped {skippedCertificates} certificate(s) with subjects the gateway cannot parse. Review the per-record [SYNC-DIAG]/[SYNC-SKIP] lines above for details.");
+            if (applySubjectGuard)
+                _logger.LogInformation($"[SYNC-DIAG] Handed {numberOfCertificates} certificate(s) to the AnyCA Gateway buffer; skipped {skippedCertificates} certificate(s) with subjects the gateway cannot parse. Review the per-record [SYNC-DIAG]/[SYNC-SKIP] lines above for details.");
         }
         _logger.MethodExit();
     }
@@ -304,7 +322,7 @@ public class GCPCASClient : IGCPCASClient
     /// Gateway could not parse its subject (<paramref name="skippedByGuard"/> is then true for the second case).
     /// Any exception (a malformed issuer name, a revocation without a time) is thrown to the caller, as it always was.
     /// </summary>
-    private AnyCAPluginCertificate ConvertForSync(Certificate certificate, string caFilter, out bool skippedByGuard)
+    private AnyCAPluginCertificate ConvertForSync(Certificate certificate, string caFilter, bool applySubjectGuard, out bool skippedByGuard)
     {
         skippedByGuard = false;
         if (caFilter != null)
@@ -323,7 +341,7 @@ public class GCPCASClient : IGCPCASClient
         // on subjects BouncyCastle cannot re-parse from .NET's string form, which 500s the entire
         // gateway search page and aborts Command's CA sync. Skip such certs here so they never enter
         // the gateway database and can never break the downstream sync.
-        if (!GatewayCanParseSubject(pluginCertificate.Certificate, out string subject, out string skipReason))
+        if (applySubjectGuard && !GatewayCanParseSubject(pluginCertificate.Certificate, out string subject, out string skipReason))
         {
             skippedByGuard = true;
             _logger.LogError($"[SYNC-SKIP] Skipping certificate {pluginCertificate.CARequestID} - its subject would fail the AnyCA Gateway X509Name parse and abort the sync. Subject='{subject}', reason: {skipReason}");
@@ -332,6 +350,14 @@ public class GCPCASClient : IGCPCASClient
 
         return pluginCertificate;
     }
+
+    // The id of the issuing CA, from GCP's resource name. Null when GCP gives none or a name that does not parse: the
+    // certificate is then left out of the per-CA counts, never out of the sync.
+    private static string IssuingCaId(Certificate certificate) =>
+        !string.IsNullOrEmpty(certificate.IssuerCertificateAuthority) &&
+        CertificateAuthorityName.TryParse(certificate.IssuerCertificateAuthority, out CertificateAuthorityName name)
+            ? name.CertificateAuthorityId
+            : null;
 
     private void LogListingFailure(Exception ex)
     {
@@ -518,7 +544,7 @@ public class GCPCASClient : IGCPCASClient
     /// <param name="failureReason">The parse failure message when the subject (or PEM) cannot be parsed;
     /// <see langword="null"/> when the subject is safe.</param>
     /// <returns><see langword="true"/> if the gateway can parse the subject; otherwise <see langword="false"/>.</returns>
-    private bool GatewayCanParseSubject(string pem, out string subject, out string failureReason)
+    internal static bool GatewayCanParseSubject(string pem, out string subject, out string failureReason)
     {
         subject = null;
         failureReason = null;

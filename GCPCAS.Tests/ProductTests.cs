@@ -756,13 +756,15 @@ public class ProductTests
     {
         Dictionary<string, PropertyConfigInfo> shown = new GCPCASCAPlugin().GetCAConnectorAnnotations();
 
-        Assert.Equal(new[] { "LocationId", "ProjectId", "CAPool", "CAId", "Enabled", "ServiceAccountKey" }, shown.Keys.ToArray());
+        Assert.Equal(new[] { "LocationId", "ProjectId", "CAPool", "CAId", "Enabled", "ServiceAccountKey", "SubjectSkipPattern" }, shown.Keys.ToArray());
         Assert.Equal("Type=String|Hidden=False|Default=(String)|Comments=" + GCPCASPluginConfig.ConfigDescriptions.LocationId, Describe(shown["LocationId"]));
         Assert.Equal("Type=String|Hidden=False|Default=(String)|Comments=" + GCPCASPluginConfig.ConfigDescriptions.ProjectId, Describe(shown["ProjectId"]));
         Assert.Equal("Type=String|Hidden=False|Default=(String)|Comments=" + GCPCASPluginConfig.ConfigDescriptions.CAPool, Describe(shown["CAPool"]));
         Assert.Equal("Type=String|Hidden=False|Default=(String)|Comments=" + GCPCASPluginConfig.ConfigDescriptions.CAId, Describe(shown["CAId"]));
         Assert.Equal("Type=Boolean|Hidden=False|Default=(Boolean)True|Comments=" + GCPCASPluginConfig.ConfigDescriptions.Enabled, Describe(shown["Enabled"]));
         Assert.Equal("Type=Secret|Hidden=True|Default=(String)|Comments=" + GCPCASPluginConfig.ConfigDescriptions.ServiceAccountKey, Describe(shown["ServiceAccountKey"]));
+        // New in 2.0: the toolkit's setting, prefilled with \\ (two characters) and blank meaning off.
+        Assert.Equal(@"Type=String|Hidden=False|Default=(String)\\|Comments=" + SettingSchema.Annotations(typeof(GCPCASConfig)).Single(a => a.Name == "SubjectSkipPattern").Description, Describe(shown["SubjectSkipPattern"]));
     }
 
     [Fact]
@@ -789,7 +791,7 @@ public class ProductTests
         Dictionary<string, PropertyConfigInfo> shown = GCPCASPluginConfig.GetPluginAnnotations();
 
         Assert.Equal(shown.Keys, toolkit.Keys);
-        foreach (string same in new[] { "LocationId", "ProjectId", "CAPool", "CAId" })
+        foreach (string same in new[] { "LocationId", "ProjectId", "CAPool", "CAId", "SubjectSkipPattern" })
         {
             Assert.Equal(Describe(shown[same]), Describe(toolkit[same]));
         }

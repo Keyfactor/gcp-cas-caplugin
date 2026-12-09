@@ -15,7 +15,9 @@ limitations under the License.
 */
 
 using System.Collections.Generic;
+using System.Linq;
 using Keyfactor.AnyGateway.Extensions;
+using Keyfactor.CAPlugin.Toolkit.Config;
 
 namespace Keyfactor.Extensions.CAPlugin.GCPCAS;
 
@@ -112,8 +114,20 @@ public class GCPCASPluginConfig
                 DefaultValue = "",
                 Type = "Secret"
             },
+            // New in 2.0, from the toolkit (1.3 had its own SubjectSkipPattern). Its text and prefilled value are the
+            // toolkit's, read from its definition so the two cannot drift; blank turns the pattern off.
+            [SubjectSkipPattern.Name] = new PropertyConfigInfo()
+            {
+                Comments = SubjectSkipPattern.Description,
+                Hidden = false,
+                DefaultValue = SubjectSkipPattern.DefaultValue ?? "",
+                Type = "String"
+            },
         };
     }
+
+    private static ConfigAnnotation SubjectSkipPattern =>
+        SettingSchema.Annotations(typeof(GCPCASConfig)).Single(a => a.Name == "SubjectSkipPattern");
 
     public static Dictionary<string, PropertyConfigInfo> GetTemplateParameterAnnotations()
     {

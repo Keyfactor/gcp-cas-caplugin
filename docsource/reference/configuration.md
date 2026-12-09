@@ -8,6 +8,7 @@
 | `CAId` | String | No |  | The CA ID of a CA in the same CA Pool as CAPool. For example, to issue certificates from a CA with resource name `projects/my-project/locations/us-central1/caPools/my-pool/certificateAuthorities/my-ca`, this field should be set to `my-ca`. |
 | `Enabled` | Bool | No | true | Flag to Enable or Disable gateway functionality. Disabling is primarily used to allow creation of the CA prior to configuration information being available. |
 | `ServiceAccountKey` | String | No | (secret) | Optional JSON service account key for GCP authentication. When provided, this is used instead of Application Default Credentials (ADC). This is recommended for containerized environments where mounting a credentials file is not practical. Leave empty to use ADC. Secret: accepts the value itself (least preferred). |
+| `SubjectSkipPattern` | String | No | \\ | A .NET regular expression matched against each certificate subject before the certificate is given to the Gateway. A matching certificate is skipped in synchronization and refused on enrollment, and logged by id. Blank turns it off. The suggested value matches any backslash: Gateway releases before 26.4 cannot read such a subject back, and one such certificate stops every later synchronization. |
 
 ## Product (template) parameters
 
