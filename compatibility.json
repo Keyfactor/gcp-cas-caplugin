@@ -1,0 +1,5 @@
+{
+  "minimum_gateway_version": "24.2",
+  "target_frameworks": ["net8.0", "net10.0"],
+  "supported_command_versions": []
+}

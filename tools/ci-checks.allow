@@ -1,0 +1,7 @@
+# Findings of tools/ci-checks.sh that a person has looked at and accepted. One extended regular expression per line,
+# matched against the whole "file:line:text" of a finding. Say why on the line above each entry, and name the file.
+
+# Not key material: a PRIVATE KEY block whose body is the four characters "AAAA", used as parser test input to show what
+# happens to a block that is not a certificate. Accepted by the owner, 2026-12-07 (baseline D42).
+^\./GCPCAS\.Tests/CertificateParsingTests\.cs:[0-9]+:.*"other block before the certificate" => "-----BEGIN PRIVATE KEY-----
+^\./GCPCAS\.Tests/SynchronizeTests\.cs:[0-9]+:.*"other block before the certificate" => "-----BEGIN PRIVATE KEY-----
