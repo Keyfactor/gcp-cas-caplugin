@@ -44,10 +44,9 @@ public class ClientTests
         IntegrationTestingFact env = new();
 
         IGCPCASClient client = new GCPCASClient(env.LocationId, env.ProjectId, env.CAPool, env.CAId);
-        client.Enable();
 
         // Act
-        List<string> templates = client.GetTemplates();
+        List<string> templates = client.GetTemplates(CancellationToken.None).Result;
         // There is never a case where there are zero templates - there's always the default "no template"
         Assert.NotEmpty(templates);
         _logger.LogInformation($"Found {templates.Count} templates: {string.Join(", ", templates)}");
@@ -60,7 +59,6 @@ public class ClientTests
         IntegrationTestingFact env = new();
 
         IGCPCASClient client = new GCPCASClient(env.LocationId, env.ProjectId, env.CAPool, env.CAId);
-        client.Enable();
 
         BlockingCollection<AnyCAPluginCertificate> certificates = new();
 
@@ -76,7 +74,6 @@ public class ClientTests
         IntegrationTestingFact env = new();
 
         IGCPCASClient client = new GCPCASClient(env.LocationId, env.ProjectId, env.CAPool, env.CAId);
-        client.Enable();
 
         BlockingCollection<AnyCAPluginCertificate> certificates = new();
 
@@ -94,7 +91,6 @@ public class ClientTests
         IntegrationTestingFact env = new();
 
         GCPCASClient client = new GCPCASClient(env.LocationId, env.ProjectId, env.CAPool, env.CAId);
-        client.Enable();
 
         // Create a CSR
         string subject = "CN=Test Subject";
@@ -123,7 +119,7 @@ public class ClientTests
 
         // Act
         _logger.LogInformation($"Downloading test certificate identified as {enrollResult.CARequestID} from GCP CAS CA called {env.CAId}");
-        AnyCAPluginCertificate downloadResult = client.DownloadCertificate(enrollResult.CARequestID).Result;
+        AnyCAPluginCertificate downloadResult = client.DownloadCertificate(enrollResult.CARequestID, CancellationToken.None).Result;
 
         // Assert
         Assert.Equal(enrollResult.Status, downloadResult.Status);
@@ -133,10 +129,10 @@ public class ClientTests
 
         // Act
         _logger.LogInformation($"Revoking test certificate identified as {enrollResult.CARequestID} issued by GCP CAS CA called {env.CAId}");
-        client.RevokeCertificate(enrollResult.CARequestID, RevocationReason.CessationOfOperation).Wait();
+        client.RevokeCertificate(enrollResult.CARequestID, RevocationReason.CessationOfOperation, CancellationToken.None).Wait();
 
         _logger.LogInformation($"Downloading test certificate identified as {enrollResult.CARequestID} from GCP CAS CA called {env.CAId}");
-        downloadResult = client.DownloadCertificate(enrollResult.CARequestID).Result;
+        downloadResult = client.DownloadCertificate(enrollResult.CARequestID, CancellationToken.None).Result;
 
         // Assert
         Assert.Equal(enrollResult.CARequestID, downloadResult.CARequestID);
