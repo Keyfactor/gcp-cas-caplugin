@@ -17,6 +17,7 @@ limitations under the License.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,14 +25,16 @@ using Google.Api.Gax;
 using Google.Api.Gax.Grpc;
 using Google.Api.Gax.ResourceNames;
 using Google.Cloud.Security.PrivateCA.V1;
+using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Keyfactor.AnyGateway.Extensions;
+using Keyfactor.CAPlugin.Toolkit.Abstractions;
+using Keyfactor.CAPlugin.Toolkit.Config;
 using Keyfactor.Logging;
 using Keyfactor.PKI.Enums.EJBCA;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
-using static Google.Rpc.Context.AttributeContext.Types;
 
 namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client;
 
@@ -44,8 +47,6 @@ public class GCPCASClient : IGCPCASClient
 {
     private ILogger _logger;
     private CertificateAuthorityServiceClient _client;
-
-    bool _clientIsEnabled;
 
     string _projectId;
     string _locationId;
@@ -82,13 +83,30 @@ public class GCPCASClient : IGCPCASClient
             _logger.LogTrace($"Setting up a {typeof(CertificateAuthorityServiceClient).ToString()} using Application Default Credentials");
         }
 
-        _client = builder.Build();
+        try
+        {
+            _client = builder.Build();
+        }
+        catch (Exception ex) when (!string.IsNullOrEmpty(serviceAccountKey))
+        {
+            // Google's error text for a key it cannot use can repeat a field of the key (for example "Unrecognized
+            // credential type <the key's type value>"), and the toolkit logs a failed operation's exception with its text
+            // and inner exceptions. Neither is passed on, so nothing from the key reaches the Gateway or a log.
+            throw new InvalidOperationException(KeyNotUsableMessage(ex));
+        }
         _logger.MethodExit();
     }
 
     /// <summary>
+    /// The text thrown when Google cannot build a client from the configured service account key. It names the kind of
+    /// failure Google reported (the exception's type) and nothing from Google's message, which can quote the key.
+    /// </summary>
+    internal static string KeyNotUsableMessage(Exception googleFailure) =>
+        $"The ServiceAccountKey could not be used as a Google credential ({googleFailure.GetType().Name}). Google's error text is not shown because it can repeat part of the key. Check that the value is the JSON key file of a service account, as downloaded from GCP.";
+
+    /// <summary>
     /// Test-only constructor that injects a pre-built <see cref="CertificateAuthorityServiceClient"/> (real or
-    /// fake) instead of building a credentialed one, and starts enabled. Lets the sync loop be exercised
+    /// fake) instead of building a credentialed one. Lets the sync loop be exercised
     /// without GCP credentials. Not for production use.
     /// </summary>
     internal GCPCASClient(CertificateAuthorityServiceClient client, string projectId, string locationId, string caPool, string caId = "")
@@ -99,57 +117,11 @@ public class GCPCASClient : IGCPCASClient
         _locationId = locationId;
         _caPool = caPool;
         _caId = caId;
-        _clientIsEnabled = true;
     }
 
     public override string ToString()
     {
         return $"[locationId={_locationId} projectId={_projectId} caPool={_caPool} caId={_caId}]";
-    }
-
-    /// <summary>
-    /// Enables the <see cref="GCPCASClient"/> client. This must be called before any other operations are performed.
-    /// </summary>
-    /// <returns></returns>
-    public Task Enable()
-    {
-        _logger.MethodEntry();
-        if (!_clientIsEnabled)
-        {
-            _logger.LogDebug($"Enabling GCPCAS client {this.ToString()}");
-            _clientIsEnabled = true;
-        }
-        _logger.MethodExit();
-        return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// Disables the <see cref="GCPCASClient"/> client. After this is called, no further operations can be performed until <see cref="Enable"/> is called.
-    /// </summary>
-    /// <returns></returns>
-    public Task Disable()
-    {
-        _logger.MethodEntry();
-        if (_clientIsEnabled)
-        {
-            _logger.LogDebug($"Disabling GCPCAS client {this.ToString()}");
-            _clientIsEnabled = false;
-        }
-        _logger.MethodExit();
-        return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// Determines if the client is enabled.
-    /// </summary>
-    /// <returns>
-    /// A <see cref="bool"/> indicating if the client is enabled.
-    /// </returns>
-    public bool IsEnabled()
-    {
-        _logger.MethodEntry();
-        _logger.MethodExit();
-        return _clientIsEnabled;
     }
 
     /// <summary>
@@ -159,17 +131,19 @@ public class GCPCASClient : IGCPCASClient
     /// Returns nothing if the connection is successful.
     /// </returns>
     /// <exception cref="Exception">Thrown if the GCP Application Default Credentials are not properly configured, if the GCP CAS CA Pool/CA is not found/is not compatible, or if the <see cref="GCPCASClient"/> was not enabled via the <see cref="Enable"/> method.</exception>
-    public async Task ValidateConnection()
+    public async Task ValidateConnection(CancellationToken cancelToken)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
+
+        // Only the token is set: retry and timeout stay the SDK defaults (CallSettings merge leaves them alone).
+        CallSettings settings = CallSettings.FromCancellationToken(cancelToken);
 
         if (string.IsNullOrEmpty(_caId))
         {
             _logger.LogTrace($"Validating CA Pool {_caPool} since no specific CA ID was provided");
 
             CaPoolName poolName = new CaPoolName(_projectId, _locationId, _caPool);
-            CaPool pool = await _client.GetCaPoolAsync(poolName);
+            CaPool pool = await _client.GetCaPoolAsync(poolName, settings);
 
             if (pool.Tier != CaPool.Types.Tier.Enterprise)
             {
@@ -185,7 +159,7 @@ public class GCPCASClient : IGCPCASClient
 
         _logger.LogTrace($"Searching for CA called {_caId} in CA Pool {_caPool}");
         CertificateAuthorityName caName = new CertificateAuthorityName(_projectId, _locationId, _caPool, _caId);
-        CertificateAuthority ca = await _client.GetCertificateAuthorityAsync(caName);
+        CertificateAuthority ca = await _client.GetCertificateAuthorityAsync(caName, settings);
 
         _logger.LogDebug($"Found CA {ca.CertificateAuthorityName.CertificateAuthorityId} in CA Pool {ca.CertificateAuthorityName.CaPoolId}");
 
@@ -209,31 +183,40 @@ public class GCPCASClient : IGCPCASClient
 
 
     /// <summary>
-    /// Downloads all issued certificates from the GCP CAS service and adds them to the provided <see cref="BlockingCollection{T}"/>. This call can be cancelled by passing a <see cref="CancellationToken"/>.
+    /// Reads the certificates of the pool from GCP and hands them on one at a time, in the order GCP lists them. This is the
+    /// listing the toolkit's synchronization consumes (<see cref="GCPCASCAPlugin"/> turns each one into a record); it does
+    /// not touch the Gateway's buffer, and the toolkit completes that buffer whatever happens here.
     /// </summary>
-    /// <param name="certificatesBuffer">
-    /// A <see cref="BlockingCollection{T}"/> to which the downloaded certificates will be added.
+    /// <remarks>
+    /// Nothing happens until the first item is asked for (an iterator), so the enabled check and every failure before the
+    /// first page are thrown from the first <c>MoveNextAsync</c>. A certificate of another CA (when <c>CAId</c> is set) and a
+    /// certificate whose subject the Gateway could not parse are not returned (the second is logged at Error as [SYNC-SKIP]).
+    /// </remarks>
+    /// <param name="issuedAfter">
+    /// When given, only certificates with <c>update_time</c> at or after this time are listed (filter string unchanged:
+    /// <c>update_time >= {Timestamp}</c> from the time converted to UTC).
     /// </param>
-    /// <param name="cancelToken">
-    /// A <see cref="CancellationToken"/> that can be used to cancel the operation.
-    /// </param>
-    /// <returns>
-    /// The number of certificates downloaded.
-    /// </returns>
-    /// <exception cref="Exception">
-    /// Thrown if the <see cref="BlockingCollection{T}"/> is null or if the operation fails.
-    /// </exception>
-    public async Task<int> DownloadAllIssuedCertificates(BlockingCollection<AnyCAPluginCertificate> certificatesBuffer, CancellationToken cancelToken, DateTime? issuedAfter = null)
+    /// <param name="cancelToken">Passed to the Google SDK as the only call setting.</param>
+    public async IAsyncEnumerable<AnyCAPluginCertificate> ListIssuedCertificates(DateTime? issuedAfter, [EnumeratorCancellation] CancellationToken cancelToken)
+    {
+        await foreach (ListedCertificate listed in ListCore(issuedAfter, applySubjectGuard: true, cancelToken))
+        {
+            yield return listed.Certificate;
+        }
+    }
+
+    /// <summary>
+    /// The same listing for the toolkit's synchronization: the same request, filter and CA filter, but the subject guard is not
+    /// applied here and no <c>[SYNC-DIAG] Handed</c> line is logged. The plugin applies the guard through the toolkit's record
+    /// check (so a skipped certificate is counted and named in the toolkit's end-of-sync summary) and logs those lines itself.
+    /// Each certificate comes with the id of the CA that issued it, for the summary's per-CA counts.
+    /// </summary>
+    public IAsyncEnumerable<ListedCertificate> ListForToolkitSync(DateTime? issuedAfter, CancellationToken cancelToken) =>
+        ListCore(issuedAfter, applySubjectGuard: false, cancelToken);
+
+    private async IAsyncEnumerable<ListedCertificate> ListCore(DateTime? issuedAfter, bool applySubjectGuard, [EnumeratorCancellation] CancellationToken cancelToken)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
-
-        if (certificatesBuffer == null)
-        {
-            string message = "Failed to download issued certificates - certificatesBuffer is null";
-            _logger.LogError(message);
-            throw new ArgumentNullException(nameof(certificatesBuffer), message);
-        }
 
         _logger.LogTrace($"Setting up {typeof(ListCertificatesRequest).ToString()} with {this.ToString()}");
 
@@ -268,8 +251,24 @@ public class GCPCASClient : IGCPCASClient
 
         try
         {
-            await foreach (var response in certificates.AsRawResponses())
+            await using IAsyncEnumerator<ListCertificatesResponse> pages = certificates.AsRawResponses().GetAsyncEnumerator();
+            while (true)
             {
+                ListCertificatesResponse response;
+                try
+                {
+                    if (!await pages.MoveNextAsync())
+                    {
+                        break;
+                    }
+                    response = pages.Current;
+                }
+                catch (Exception ex)
+                {
+                    LogListingFailure(ex);
+                    throw;
+                }
+
                 if (response.Certificates == null)
                 {
                     _logger.LogWarning($"GCP returned null certificate list for page number {pageNumber} - continuing {this.ToString()}");
@@ -278,58 +277,135 @@ public class GCPCASClient : IGCPCASClient
 
                 foreach (Certificate certificate in response.Certificates)
                 {
-                    if (caFilter != null)
+                    AnyCAPluginCertificate pluginCertificate;
+                    bool skippedByGuard;
+                    try
                     {
-                        CertificateAuthorityName issuer = CertificateAuthorityName.Parse(certificate.IssuerCertificateAuthority);
-                        if (issuer.CertificateAuthorityId != caFilter)
-                        {
-                            _logger.LogTrace($"Skipping certificate {certificate.CertificateName.CertificateId} - issued by {issuer.CertificateAuthorityId}, not {caFilter}");
-                            continue;
-                        }
+                        pluginCertificate = ConvertForSync(certificate, caFilter, applySubjectGuard, out skippedByGuard);
                     }
-                    AnyCAPluginCertificate pluginCertificate = AnyCAPluginCertificateFromGCPCertificate(certificate);
+                    catch (Exception ex)
+                    {
+                        LogListingFailure(ex);
+                        throw;
+                    }
 
-                    // Mirror the subject handling the AnyCA Gateway performs when it builds the
-                    // /v2/certificate/search response: `new X509Name(true, netCert.Subject)`. That call throws
-                    // on subjects BouncyCastle cannot re-parse from .NET's string form, which 500s the entire
-                    // gateway search page and aborts Command's CA sync. Skip such certs here so they never enter
-                    // the gateway database and can never break the downstream sync.
-                    if (!GatewayCanParseSubject(pluginCertificate.Certificate, out string subject, out string skipReason))
+                    if (skippedByGuard)
                     {
                         skippedCertificates++;
-                        _logger.LogError($"[SYNC-SKIP] Skipping certificate {pluginCertificate.CARequestID} - its subject would fail the AnyCA Gateway X509Name parse and abort the sync. Subject='{subject}', reason: {skipReason}");
+                    }
+                    if (pluginCertificate == null)
+                    {
                         continue;
                     }
 
-                    certificatesBuffer.Add(pluginCertificate);
                     numberOfCertificates++;
                     _logger.LogDebug($"Found Certificate with name {certificate.CertificateName.CertificateId} {this.ToString()}");
+                    yield return new ListedCertificate(pluginCertificate, IssuingCaId(certificate));
                 }
 
                 _logger.LogTrace($"Fetched page {pageNumber} - Next Page Token: {response.NextPageToken}");
                 pageNumber++;
             }
         }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.ResourceExhausted)
+        finally
+        {
+            // The buffer is not visible here any more (the toolkit owns it), so the count is the number handed on.
+            _logger.LogDebug($"Fetched {numberOfCertificates} certificates from GCP over {pageNumber} pages.");
+            if (applySubjectGuard)
+                _logger.LogInformation($"[SYNC-DIAG] Handed {numberOfCertificates} certificate(s) to the AnyCA Gateway buffer; skipped {skippedCertificates} certificate(s) with subjects the gateway cannot parse. Review the per-record [SYNC-DIAG]/[SYNC-SKIP] lines above for details.");
+        }
+        _logger.MethodExit();
+    }
+
+    /// <summary>
+    /// One listed certificate, ready for the Gateway: <see langword="null"/> when it belongs to another CA or when the
+    /// Gateway could not parse its subject (<paramref name="skippedByGuard"/> is then true for the second case).
+    /// Any exception (a malformed issuer name, a revocation without a time) is thrown to the caller, as it always was.
+    /// </summary>
+    private AnyCAPluginCertificate ConvertForSync(Certificate certificate, string caFilter, bool applySubjectGuard, out bool skippedByGuard)
+    {
+        skippedByGuard = false;
+        if (caFilter != null)
+        {
+            CertificateAuthorityName issuer = CertificateAuthorityName.Parse(certificate.IssuerCertificateAuthority);
+            if (issuer.CertificateAuthorityId != caFilter)
+            {
+                _logger.LogTrace($"Skipping certificate {certificate.CertificateName.CertificateId} - issued by {issuer.CertificateAuthorityId}, not {caFilter}");
+                return null;
+            }
+        }
+        AnyCAPluginCertificate pluginCertificate = AnyCAPluginCertificateFromGCPCertificate(certificate);
+
+        // Mirror the subject handling the AnyCA Gateway performs when it builds the
+        // /v2/certificate/search response: `new X509Name(true, netCert.Subject)`. That call throws
+        // on subjects BouncyCastle cannot re-parse from .NET's string form, which 500s the entire
+        // gateway search page and aborts Command's CA sync. Skip such certs here so they never enter
+        // the gateway database and can never break the downstream sync.
+        if (applySubjectGuard && !GatewayCanParseSubject(pluginCertificate.Certificate, out string subject, out string skipReason))
+        {
+            skippedByGuard = true;
+            _logger.LogError($"[SYNC-SKIP] Skipping certificate {pluginCertificate.CARequestID} - its subject would fail the AnyCA Gateway X509Name parse and abort the sync. Subject='{subject}', reason: {skipReason}");
+            return null;
+        }
+
+        return pluginCertificate;
+    }
+
+    // The id of the issuing CA, from GCP's resource name. Null when GCP gives none or a name that does not parse: the
+    // certificate is then left out of the per-CA counts, never out of the sync.
+    private static string IssuingCaId(Certificate certificate) =>
+        !string.IsNullOrEmpty(certificate.IssuerCertificateAuthority) &&
+        CertificateAuthorityName.TryParse(certificate.IssuerCertificateAuthority, out CertificateAuthorityName name)
+            ? name.CertificateAuthorityId
+            : null;
+
+    private void LogListingFailure(Exception ex)
+    {
+        if (ex is RpcException rpc && rpc.StatusCode == StatusCode.ResourceExhausted)
         {
             _logger.LogError($"Rate limit exceeded while fetching certificates: {ex.Message}");
-            throw;
         }
-        catch (OperationCanceledException)
+        else if (ex is OperationCanceledException)
         {
             _logger.LogWarning("Certificate download operation was canceled.");
-            throw;
         }
-        catch (Exception ex)
+        else
         {
             _logger.LogError($"Unexpected error while fetching certificates: {ex.Message}");
-            throw;
+        }
+    }
+
+    /// <summary>
+    /// Downloads all issued certificates and adds them to the provided <see cref="BlockingCollection{T}"/>, completing it
+    /// whatever happens once the call has started. The plugin itself no longer uses this (the toolkit's synchronization
+    /// reads <see cref="ListIssuedCertificates"/> and owns the buffer); it stays as the seam the existing tests and the
+    /// integration tests call.
+    /// </summary>
+    /// <returns>The number of certificates added.</returns>
+    /// <exception cref="Exception">Thrown if the <see cref="BlockingCollection{T}"/> is null or if the operation fails.</exception>
+    public async Task<int> DownloadAllIssuedCertificates(BlockingCollection<AnyCAPluginCertificate> certificatesBuffer, CancellationToken cancelToken, DateTime? issuedAfter = null)
+    {
+        _logger.MethodEntry();
+
+        if (certificatesBuffer == null)
+        {
+            string message = "Failed to download issued certificates - certificatesBuffer is null";
+            _logger.LogError(message);
+            throw new ArgumentNullException(nameof(certificatesBuffer), message);
+        }
+
+        int numberOfCertificates = 0;
+        try
+        {
+            await foreach (AnyCAPluginCertificate certificate in ListIssuedCertificates(issuedAfter, cancelToken))
+            {
+                certificatesBuffer.Add(certificate);
+                numberOfCertificates++;
+            }
         }
         finally
         {
             certificatesBuffer.CompleteAdding();
-            _logger.LogDebug($"Fetched {certificatesBuffer.Count} certificates from GCP over {pageNumber} pages.");
-            _logger.LogInformation($"[SYNC-DIAG] Handed {numberOfCertificates} certificate(s) to the AnyCA Gateway buffer; skipped {skippedCertificates} certificate(s) with subjects the gateway cannot parse. Review the per-record [SYNC-DIAG]/[SYNC-SKIP] lines above for details.");
         }
         _logger.MethodExit();
         return numberOfCertificates;
@@ -346,10 +422,9 @@ public class GCPCASClient : IGCPCASClient
     /// <returns>
     /// Returns a <see cref="Task"/> and task result as a <see cref="AnyCAPluginCertificate"/> containing the downloaded certificate.
     /// </returns>
-    public async Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId)
+    public async Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId, CancellationToken cancelToken)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
 
         _logger.LogDebug($"Downloading certificate with ID {certificateId} {this.ToString()}");
 
@@ -359,7 +434,7 @@ public class GCPCASClient : IGCPCASClient
             Name = new CertificateName(_projectId, _locationId, _caPool, certificateId).ToString()
         };
 
-        Certificate certificate = await _client.GetCertificateAsync(request);
+        Certificate certificate = await _client.GetCertificateAsync(request, CallSettings.FromCancellationToken(cancelToken));
         _logger.LogTrace("GetCertificateAsync succeeded");
         _logger.MethodExit();
         return AnyCAPluginCertificateFromGCPCertificate(certificate);
@@ -378,15 +453,15 @@ public class GCPCASClient : IGCPCASClient
             productId = certificate.CertificateTemplateAsCertificateTemplateName.CertificateTemplateId;
         }
 
-        EndEntityStatus status = EndEntityStatus.GENERATED;
+        // Certificate is considered as revoked if and only if RevocationDetails is not null (GCP returns no status word).
+        CertStatus state = GcpCertificateStatus.FromRevocationDetails(certificate.RevocationDetails);
+        EndEntityStatus status = GcpCertificateStatus.ToGateway(state);
 
         DateTime? revocationDate = null;
         int? revocationReason = null;
-        // Certificate is considered as revoked if and only if RevocationDetails is not null
-        if (certificate.RevocationDetails != null)
+        if (state == CertStatus.Revoked)
         {
             revocationDate = certificate.RevocationDetails.RevocationTime.ToDateTime();
-            status = EndEntityStatus.REVOKED;
             revocationReason = (int)certificate.RevocationDetails.RevocationState;
         }
 
@@ -459,7 +534,7 @@ public class GCPCASClient : IGCPCASClient
     /// (e.g. a CN ending in a dangling <c>\</c>, as GCP CAS will issue but RFC 4514 forbids) that call throws
     /// "badly formatted directory string", the search page 500s, and Command's sync aborts. This plugin pins
     /// the <em>same</em> BouncyCastle build the gateway uses (see the BouncyCastle.Cryptography reference in
-    /// GCPCAS.csproj), so running the identical parse here throws on exactly the subjects the gateway rejects
+    /// GCPCAS.csproj) and the gateway's own name table (Keyfactor.PKI <c>OIDLookup</c>), so running the identical first parse here throws on the subjects the gateway rejects
     /// and accepts everything it accepts - no heuristic and no guesswork about .NET's escaping. The 1.3.3
     /// guard shipped against an older, lenient BouncyCastle whose parse never threw on these shapes, which is
     /// why they were admitted.
@@ -469,7 +544,7 @@ public class GCPCASClient : IGCPCASClient
     /// <param name="failureReason">The parse failure message when the subject (or PEM) cannot be parsed;
     /// <see langword="null"/> when the subject is safe.</param>
     /// <returns><see langword="true"/> if the gateway can parse the subject; otherwise <see langword="false"/>.</returns>
-    private bool GatewayCanParseSubject(string pem, out string subject, out string failureReason)
+    internal static bool GatewayCanParseSubject(string pem, out string subject, out string failureReason)
     {
         subject = null;
         failureReason = null;
@@ -488,11 +563,19 @@ public class GCPCASClient : IGCPCASClient
     }
 
     /// <summary>
-    /// Returns whether a subject string as produced by <see cref="X509Certificate2.Subject"/> can be parsed by
-    /// the BouncyCastle <c>X509Name</c> constructor the AnyCA Gateway uses on its search response. Because the
-    /// plugin pins the same BouncyCastle build as the gateway, this is a faithful reproduction of the
-    /// gateway's accept/reject decision rather than an approximation. See <see cref="GatewayCanParseSubject"/>.
+    /// Returns whether a subject string as produced by <see cref="X509Certificate2.Subject"/> survives the first
+    /// BouncyCastle parse the AnyCA Gateway performs on its search response. The gateway parses the subject with
+    /// <c>new X509Name(true, PKIConstants.X509.OIDLookup, subject)</c>; this method runs that same call, with the
+    /// same name table (Keyfactor.PKI's <c>OIDLookup</c>) on the same BouncyCastle build, so it accepts and rejects
+    /// the same subjects at that step. Using the gateway's table matters: .NET writes state as <c>S=</c> (and
+    /// given name as <c>G=</c>), which BouncyCastle's own default table rejects with "Unknown object id - S" but
+    /// the gateway's table accepts. See <see cref="GatewayCanParseSubject"/>.
     /// </summary>
+    /// <remarks>
+    /// The gateway then re-serializes the parsed name and parses it a second time with an EJBCA-specific table that
+    /// this plugin cannot reference. Subjects that survive the first parse but fail that second parse are not
+    /// detected here.
+    /// </remarks>
     /// <param name="dotNetSubject">The subject string in .NET's RFC 4514 form.</param>
     /// <param name="failureReason">The parse exception message when parsing fails; otherwise <see langword="null"/>.</param>
     /// <returns><see langword="true"/> if the subject parses; otherwise <see langword="false"/>.</returns>
@@ -501,7 +584,7 @@ public class GCPCASClient : IGCPCASClient
         failureReason = null;
         try
         {
-            _ = new Org.BouncyCastle.Asn1.X509.X509Name(true, dotNetSubject);
+            _ = new Org.BouncyCastle.Asn1.X509.X509Name(true, Keyfactor.PKI.PKIConstants.X509.OIDLookup, dotNetSubject);
             return true;
         }
         catch (Exception ex)
@@ -527,27 +610,27 @@ public class GCPCASClient : IGCPCASClient
         try
         {
             _logger.MethodEntry();
-            EnsureClientIsEnabled();
 
             CreateCertificateRequest request = createCertificateRequestBuilder.Build(_locationId, _projectId, _caPool, _caId);
 
-            if (request != null)
+            if (request != null && _logger.IsEnabled(LogLevel.Trace))
             {
-                _logger.LogTrace($"Request Json {JsonConvert.SerializeObject(request)}");
+                _logger.LogTrace($"Request Json {RequestJsonForLog(request)}");
             }
 
-            Certificate certificate = await _client.CreateCertificateAsync(request, cancelToken);
+            // Token only; retry and timeout stay the SDK defaults for CreateCertificate (see baseline 9.2).
+            Certificate certificate = await _client.CreateCertificateAsync(request, CallSettings.FromCancellationToken(cancelToken));
 
-            if (certificate != null)
+            if (certificate != null && _logger.IsEnabled(LogLevel.Trace))
             {
-                _logger.LogTrace($"Response Json {JsonConvert.SerializeObject(certificate)}");
+                _logger.LogTrace($"Response Json {CertificateJsonForLog(certificate)}");
             }
             _logger.MethodExit();
             return new EnrollmentResult
             {
                 CARequestID = certificate.CertificateName.CertificateId,
                 Certificate = certificate.PemCertificate,
-                Status = (int)EndEntityStatus.GENERATED,
+                Status = (int)GcpCertificateStatus.ToGateway(CertStatus.Issued),
                 StatusMessage = $"Certificate with ID {certificate.CertificateName} has been issued",
             };
         }
@@ -556,7 +639,7 @@ public class GCPCASClient : IGCPCASClient
             _logger.LogError(rpcEx, "RPC Exception while creating certificate.");
             return new EnrollmentResult
             {
-                Status = (int)EndEntityStatus.FAILED,
+                Status = (int)GcpCertificateStatus.ToGateway(CertStatus.Failed),
                 StatusMessage = $"RPC Error: {rpcEx.Status.Detail}",
             };
         }
@@ -565,7 +648,7 @@ public class GCPCASClient : IGCPCASClient
             _logger.LogWarning("Certificate enrollment operation was canceled.");
             return new EnrollmentResult
             {
-                Status = (int)EndEntityStatus.CANCELLED,
+                Status = (int)GcpCertificateStatus.Cancelled,
                 StatusMessage = "Certificate enrollment was canceled.",
             };
         }
@@ -574,7 +657,7 @@ public class GCPCASClient : IGCPCASClient
             _logger.LogError(ex, "Unexpected error during certificate enrollment.");
             return new EnrollmentResult
             {
-                Status = (int)EndEntityStatus.FAILED,
+                Status = (int)GcpCertificateStatus.ToGateway(CertStatus.Failed),
                 StatusMessage = $"Unexpected error: {ex.Message}",
             };
         }
@@ -590,10 +673,9 @@ public class GCPCASClient : IGCPCASClient
     /// The <see cref="RevocationReason"/> to revoke the certificate.
     /// </param>
     /// <returns></returns>
-    public Task RevokeCertificate(string certificateId, RevocationReason reason)
+    public Task RevokeCertificate(string certificateId, RevocationReason reason, CancellationToken cancelToken)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
 
         _logger.LogDebug($"Revoking certificate with ID {certificateId} for reason {reason.ToString()} {this.ToString()}");
 
@@ -604,7 +686,42 @@ public class GCPCASClient : IGCPCASClient
             Reason = reason,
         };
         _logger.MethodExit();
-        return _client.RevokeCertificateAsync(request);
+        // Token only; retry and timeout stay the SDK defaults for RevokeCertificate (see baseline 9.2).
+        return _client.RevokeCertificateAsync(request, CallSettings.FromCancellationToken(cancelToken));
+    }
+
+    /// <summary>
+    /// The request as JSON for a Trace line, with the CSR text (carried in <c>certificate.config.public_key.key</c>)
+    /// replaced by the toolkit's fingerprint stand-in. The request itself is not changed.
+    /// </summary>
+    private static string RequestJsonForLog(CreateCertificateRequest request)
+    {
+        CreateCertificateRequest copy = request.Clone();
+        Google.Cloud.Security.PrivateCA.V1.PublicKey publicKey = copy.Certificate?.Config?.PublicKey;
+        string csrText = publicKey?.Key?.ToStringUtf8() ?? "";
+        if (publicKey != null)
+        {
+            publicKey.Key = ByteString.Empty;
+        }
+        return $"{JsonConvert.SerializeObject(copy)} publicKey.key(csr)={Redactor.Csr(csrText)}";
+    }
+
+    /// <summary>
+    /// The certificate as JSON for a Trace line. The PEM certificate is public and stays; any echoed CSR
+    /// (<c>pem_csr</c>, <c>config.public_key.key</c>) is replaced by the toolkit's fingerprint stand-in.
+    /// </summary>
+    private static string CertificateJsonForLog(Certificate certificate)
+    {
+        Certificate copy = certificate.Clone();
+        string csrText = copy.PemCsr ?? "";
+        copy.PemCsr = "";
+        Google.Cloud.Security.PrivateCA.V1.PublicKey publicKey = copy.Config?.PublicKey;
+        string keyText = publicKey?.Key?.ToStringUtf8() ?? "";
+        if (publicKey != null)
+        {
+            publicKey.Key = ByteString.Empty;
+        }
+        return $"{JsonConvert.SerializeObject(copy)} pem_csr={Redactor.Csr(csrText)} publicKey.key={Redactor.Csr(keyText)}";
     }
 
     /// <summary>
@@ -613,22 +730,27 @@ public class GCPCASClient : IGCPCASClient
     /// <returns>
     /// A <see cref="List{T}"/> of <see cref="string"/> containing the available <see cref="Google.Cloud.Security.PrivateCA.V1.CertificateTemplateName"/>s.
     /// </returns>
-    public List<string> GetTemplates()
+    public async Task<List<string>> GetTemplates(CancellationToken cancelToken)
     {
         _logger.MethodEntry();
-        EnsureClientIsEnabled();
 
         _logger.LogDebug($"Getting Certificate Templates from GCP CA Service for Project: {_projectId}, Location: {_locationId}");
         LocationName location = new LocationName(_projectId, _locationId);
         List<string> templateStrings = new List<string>();
 
-        PagedEnumerable<ListCertificateTemplatesResponse, CertificateTemplate> templates = _client.ListCertificateTemplates(location);
+        // Same request the blocking ListCertificateTemplates(location) built: parent only, no page token, no page size.
+        ListCertificateTemplatesRequest request = new ListCertificateTemplatesRequest
+        {
+            ParentAsLocationName = location,
+        };
+        PagedAsyncEnumerable<ListCertificateTemplatesResponse, CertificateTemplate> templates =
+            _client.ListCertificateTemplatesAsync(request, CallSettings.FromCancellationToken(cancelToken));
 
         int pageNumber = 0;
-        // By iterating over templates or templates.AsRawResponses(), 
+        // By iterating over templates.AsRawResponses(),
         // API requests are made transparently, propagating the page token from one response to the next request
         // until all pages are fetched.
-        foreach (ListCertificateTemplatesResponse response in templates.AsRawResponses())
+        await foreach (ListCertificateTemplatesResponse response in templates.AsRawResponses())
         {
             foreach (CertificateTemplate template in response.CertificateTemplates)
             {
@@ -644,14 +766,5 @@ public class GCPCASClient : IGCPCASClient
         templateStrings.Add(GCPCASPluginConfig.NoTemplateName);
 
         return templateStrings;
-    }
-
-    private void EnsureClientIsEnabled()
-    {
-        if (!_clientIsEnabled)
-        {
-            _logger.LogWarning("GCPCASClient client is disabled - throwing");
-            throw new Exception("GCPCASClient is disabled");
-        }
     }
 }
