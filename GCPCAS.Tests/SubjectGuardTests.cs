@@ -69,6 +69,46 @@ public class SubjectGuardTests
         }
     }
 
+    // .NET writes state as S= (and given name as G=). BouncyCastle's own default name table rejects these with
+    // "Unknown object id - S", but the gateway's table (Keyfactor.PKI OIDLookup) accepts them. The guard must use
+    // the gateway's table, otherwise it skips valid certificates the gateway can serve. Ported from the 1.3 line
+    // (gcp-cas-caplugin PR #36).
+    [Theory]
+    [InlineData("CN=host.lab.test, OU=PKI, O=Keyfactor Labs, S=Hessen, C=DE")]
+    [InlineData("CN=host.lab.test, G=Ada, SN=Lovelace, O=Keyfactor Labs")]
+    [InlineData("CN=host.lab.test, E=ops@lab.test, ST=Hessen, C=DE")]
+    public void SubjectSurvivesGatewayRoundTrip_AcceptsGatewayNameAliases(string dotNetSubject)
+    {
+        Assert.True(GCPCASClient.SubjectSurvivesGatewayRoundTrip(dotNetSubject, out string failureReason), failureReason);
+        Assert.Null(failureReason);
+    }
+
+    // A single backslash directly before the next RDN separator must still be rejected with the gateway's table.
+    [Theory]
+    [InlineData(@"CN=host.lab.test,OU=DEV,O=Keyfactor Labs,L=Frankfurt,ST=Hessen\,C=DE")]
+    [InlineData(@"CN=host.lab.test,OU=PKI,O=Keyfactor Labs AG\ \,L=NJM,ST=X,C=US")]
+    [InlineData(@"CN=host.lab.test,S=Hessen\,C=DE")]
+    public void SubjectSurvivesGatewayRoundTrip_StillRejectsBackslashBeforeSeparator(string dotNetSubject)
+    {
+        Assert.False(GCPCASClient.SubjectSurvivesGatewayRoundTrip(dotNetSubject, out string failureReason));
+        Assert.False(string.IsNullOrEmpty(failureReason));
+    }
+
+    [Fact]
+    public void RealCertificate_WithStateAndGivenName_IsAccepted()
+    {
+        var builder = new X500DistinguishedNameBuilder();
+        builder.AddCommonName("host.lab.test");
+        builder.AddOrganizationName("Keyfactor Labs");
+        builder.AddStateOrProvinceName("Hessen");
+        builder.AddCountryOrRegion("DE");
+        using RSA rsa = RSA.Create(2048);
+        var request = new CertificateRequest(builder.Build(), rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using X509Certificate2 cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+
+        Assert.True(GCPCASClient.SubjectSurvivesGatewayRoundTrip(cert.Subject, out string failureReason), $"{cert.Subject}: {failureReason}");
+    }
+
     [Fact]
     public void RealCertificate_WithTrailingBackslashCn_IsRejected()
     {

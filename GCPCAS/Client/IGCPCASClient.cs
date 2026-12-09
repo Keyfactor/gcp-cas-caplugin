@@ -31,48 +31,36 @@ public interface IGCPCASClient
 {
     /// <summary>
     /// Pings the CA to ensure it is reachable using the underlying authentication and connection information.
-    /// Always returns if the CA is reachable or if the client is not enabled by the <see cref="Enable"/> method.
+    /// Returns if the CA is reachable.
     /// </summary>
+    /// <param name="cancelToken">
+    /// The <see cref="CancellationToken"/> passed to the Google SDK call.
+    /// </param>
     /// <returns></returns>
-    Task ValidateConnection();
-    /// <summary>
-    /// Enables the client to perform operations against the CA.
-    /// </summary>
-    /// <returns>
-    /// Always returns a <see cref="Task"/>.
-    /// </returns>
-    Task Enable();
-    /// <summary>
-    /// Disables the client from performing operations against the CA.
-    /// </summary>
-    /// <returns>
-    /// Always returns a <see cref="Task"/>.
-    /// </returns>
-    Task Disable();
-    /// <summary>
-    /// Returns the current enabled state of the <see cref="IGCPCASClient"/>.
-    /// </summary>
-    /// <returns>
-    /// <see langword="true"/> if the client is enabled; otherwise, <see langword="false"/>.
-    /// </returns>
-    bool IsEnabled();
+    Task ValidateConnection(CancellationToken cancelToken);
     /// <summary>
     /// Retrieves the templates available in a GCP CAS project/region. 
     /// </summary>
+    /// <param name="cancelToken">
+    /// The <see cref="CancellationToken"/> passed to the Google SDK call (every page is fetched with it).
+    /// </param>
     /// <returns>
-    /// A <see cref="List{T}"/> of <see cref="string"/> containing the available <see cref="Google.Cloud.Security.PrivateCA.V1.CertificateTemplateName"/>s.
+    /// A <see cref="Task"/> whose result is a <see cref="List{T}"/> of <see cref="string"/> containing the available <see cref="Google.Cloud.Security.PrivateCA.V1.CertificateTemplateName"/>s, with the "no template" entry last.
     /// </returns>
-    List<string> GetTemplates();
+    Task<List<string>> GetTemplates(CancellationToken cancelToken);
     /// <summary>
     /// Downloads a certificate with the specified <paramref name="certificateId"/> in PEM format and stores it in a <see cref="AnyCAPluginCertificate"/>.
     /// </summary>
     /// <param name="certificateId">
     /// The Certificate ID of the certificate to download.
     /// </param>
+    /// <param name="cancelToken">
+    /// The <see cref="CancellationToken"/> passed to the Google SDK call.
+    /// </param>
     /// <returns>
     /// Returns a <see cref="Task"/> and task result as a <see cref="AnyCAPluginCertificate"/> containing the downloaded certificate.
     /// </returns>
-    Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId);
+    Task<AnyCAPluginCertificate> DownloadCertificate(string certificateId, CancellationToken cancelToken);
     /// <summary>
     /// Downloads all certificates issued by the CA and stores them in a <see cref="BlockingCollection{T}"/>.
     /// </summary>
@@ -86,6 +74,23 @@ public interface IGCPCASClient
     /// Returns a <see cref="Task"/> and task result as an <see cref="int"/> containing the number of downloaded certificates.
     /// </returns>
     Task<int> DownloadAllIssuedCertificates(BlockingCollection<AnyCAPluginCertificate> certificatesBuffer, CancellationToken cancelToken, DateTime? issuedAfter = null);
+    /// <summary>
+    /// Lists the issued certificates of the CA one at a time, for the toolkit's synchronization (which owns the Gateway's
+    /// buffer). Same request, filter and per-certificate rules as <see cref="DownloadAllIssuedCertificates"/>.
+    /// The default body exists only so that existing implementations (test doubles) that never take part in a
+    /// synchronization keep compiling; <see cref="GCPCASClient"/> overrides it.
+    /// </summary>
+    /// <param name="issuedAfter">Only certificates updated at or after this time, when given.</param>
+    /// <param name="cancelToken">The <see cref="CancellationToken"/> passed to the Google SDK call.</param>
+    IAsyncEnumerable<AnyCAPluginCertificate> ListIssuedCertificates(DateTime? issuedAfter, CancellationToken cancelToken)
+        => throw new NotSupportedException($"{GetType().Name} does not list certificates for synchronization.");
+    /// <summary>
+    /// The listing the toolkit's synchronization reads (<see cref="GCPCASClient.ListForToolkitSync"/>): the subject guard is left to
+    /// the plugin, and each certificate comes with the id of the CA that issued it. The default body reads
+    /// <see cref="ListIssuedCertificates"/> with no issuer, so that existing test doubles keep compiling.
+    /// </summary>
+    IAsyncEnumerable<ListedCertificate> ListForToolkitSync(DateTime? issuedAfter, CancellationToken cancelToken)
+        => ListedCertificate.WithoutIssuer(ListIssuedCertificates(issuedAfter, cancelToken));
     /// <summary>
     /// Enrolls a certificate using a configured <see cref="ICreateCertificateRequestBuilder"/> and returns the result.
     /// </summary>
@@ -108,6 +113,21 @@ public interface IGCPCASClient
     /// <param name="reason">
     /// The <see cref="RevocationReason"/> to revoke the certificate.
     /// </param>
+    /// <param name="cancelToken">
+    /// The <see cref="CancellationToken"/> passed to the Google SDK call.
+    /// </param>
     /// <returns></returns>
-    Task RevokeCertificate(string certificateId, RevocationReason reason);
+    Task RevokeCertificate(string certificateId, RevocationReason reason, CancellationToken cancelToken);
+}
+
+/// <summary>A listed certificate and the id of the GCP CA that issued it (null when GCP gives none).</summary>
+public sealed record ListedCertificate(AnyCAPluginCertificate Certificate, string IssuerCaId)
+{
+    internal static async IAsyncEnumerable<ListedCertificate> WithoutIssuer(IAsyncEnumerable<AnyCAPluginCertificate> certificates)
+    {
+        await foreach (AnyCAPluginCertificate certificate in certificates)
+        {
+            yield return new ListedCertificate(certificate, null);
+        }
+    }
 }

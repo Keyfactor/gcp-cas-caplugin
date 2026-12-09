@@ -18,6 +18,7 @@ using Google.Cloud.Security.PrivateCA.V1;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Keyfactor.AnyGateway.Extensions;
+using Keyfactor.CAPlugin.Toolkit.Config;
 using Keyfactor.Logging;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
@@ -40,6 +41,18 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client
 
         // Store additional extensions
         private List<Google.Cloud.Security.PrivateCA.V1.X509Extension> _additionalExtensions = new List<X509Extension>();
+
+        /// <summary>
+        /// Set when <c>CertificateLifetimeDays</c> was present but not a whole number, so the default was kept (Decided
+        /// 2026-12-03, Q16). The plugin puts it into the enrollment result message. The text does not repeat the value.
+        /// </summary>
+        public string LifetimeWarning { get; private set; }
+
+        internal static string LifetimeIgnoredWarning(int defaultDays) =>
+            $"{GCPCASPluginConfig.EnrollmentParametersConstants.CertificateLifetimeDays} was not a whole number and was ignored; the default of {defaultDays} days was used.";
+
+        // Trace text for request content: a fingerprint and size, never the content (AGENTS rule 7).
+        private static string Masked(string text) => Redactor.Csr(text ?? "");
 
         public ICreateCertificateRequestBuilder WithCsr(string csr)
         {
@@ -69,9 +82,18 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client
 
                 if (productInfo.ProductParameters.TryGetValue(GCPCASPluginConfig.EnrollmentParametersConstants.CertificateLifetimeDays, out string certificateLifetimeDaysString))
                 {
-                    if (int.TryParse(certificateLifetimeDaysString, out _certificateLifetimeDays))
+                    // Decided 2026-12-03 (Q16): a value that is not a whole number keeps the default and the requester is
+                    // told. The old code let TryParse overwrite the default with 0 (baseline S1). A whole number of any
+                    // size or sign is taken as before (zero and negative values: Proposed, not changed).
+                    if (int.TryParse(certificateLifetimeDaysString, out int requestedDays))
                     {
+                        _certificateLifetimeDays = requestedDays;
                         _logger.LogDebug($"Using validity of {_certificateLifetimeDays} days.");
+                    }
+                    else
+                    {
+                        LifetimeWarning = LifetimeIgnoredWarning(GCPCASPluginConfig.DefaultCertificateLifetime);
+                        _logger.LogWarning($"{GCPCASPluginConfig.EnrollmentParametersConstants.CertificateLifetimeDays} is not a whole number; using the default validity of {GCPCASPluginConfig.DefaultCertificateLifetime} days.");
                     }
                 }
 
@@ -84,7 +106,7 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client
                         string oid = param.Key.Replace("ExtensionData-", ""); // Extract OID from key
                         string base64Value = param.Value;
 
-                        _logger.LogTrace($"Loggin oid and value {oid} {base64Value}");
+                        _logger.LogTrace($"Loggin oid and value {oid} {Masked(base64Value)}");
                         if (oid != "2.5.29.17") //can't send Sans as an extension to google, they do not like this and you will get an error
                         {
                             var extension = CreateX509Extension(oid, base64Value);
@@ -130,7 +152,7 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client
                 {
                     if (kvp.Value != null && kvp.Value.Length > 0)
                     {
-                        _logger.LogTrace($"San Type: {kvp.Key}, Values: {string.Join(", ", kvp.Value)}");
+                        _logger.LogTrace($"San Type: {kvp.Key}, Values: {kvp.Value.Length} value(s) {Masked(string.Join(", ", kvp.Value))}");
                         _sans[kvp.Key] = kvp.Value;
                     }
                 }
@@ -146,7 +168,7 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client
             _logger.MethodEntry();
             if (!string.IsNullOrWhiteSpace(subject))
             {
-                _logger.LogTrace($"Found subject {subject}");
+                _logger.LogTrace($"Found subject {Masked(subject)}");
                 _subject = subject;
             }
             _logger.MethodExit();
@@ -164,9 +186,9 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client
 
             if (!string.IsNullOrEmpty(_subject))
             {
-                _logger.LogTrace($"Subject {_subject}");
+                _logger.LogTrace($"Subject {Masked(_subject)}");
                 Subject parsedSubject = SubjectParser.ParseFromString(_subject);
-                _logger.LogTrace($"Parsed Subject {JsonConvert.SerializeObject(parsedSubject)}");
+                _logger.LogTrace($"Parsed Subject {Masked(JsonConvert.SerializeObject(parsedSubject))}");
                 certConfig.SubjectConfig.Subject = parsedSubject;
             }
 
@@ -174,13 +196,13 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client
             {
                 _logger.LogTrace($"Getting Subject Alt Names from typed dictionary");
                 SubjectAltNames parsedSubjectAltNames = SubjectAltNamesParser.ParseFromTypedDictionary(_sans);
-                _logger.LogTrace($"Parsed AltNames {JsonConvert.SerializeObject(parsedSubjectAltNames)}");
+                _logger.LogTrace($"Parsed AltNames {Masked(JsonConvert.SerializeObject(parsedSubjectAltNames))}");
                 certConfig.SubjectConfig.SubjectAltName = parsedSubjectAltNames;
             }
 
             if (!string.IsNullOrEmpty(_csrString))
             {
-                _logger.LogTrace($"Putting Csr in public key {_csrString}");
+                _logger.LogTrace($"Putting Csr in public key {Masked(_csrString)}");
                 ByteString csrByteString = ByteString.CopyFromUtf8(_csrString);
 
                 certConfig.PublicKey = new PublicKey
@@ -188,7 +210,7 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client
                     Format = PublicKey.Types.KeyFormat.Pem,
                     Key = csrByteString
                 };
-                _logger.LogTrace($"Serialized PublicKey {JsonConvert.SerializeObject(certConfig.PublicKey)}");
+                _logger.LogTrace($"Serialized PublicKey {Masked(JsonConvert.SerializeObject(certConfig.PublicKey))}");
             }
 
             certConfig.X509Config = new X509Parameters();
@@ -196,7 +218,7 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client
             if (_additionalExtensions.Count > 0)
             {
                 _logger.LogTrace($"Adding additional Extensions");
-                _logger.LogTrace($"Serialized Additional Extensions {JsonConvert.SerializeObject(_additionalExtensions)}");
+                _logger.LogTrace($"Serialized Additional Extensions {_additionalExtensions.Count} extension(s) {Masked(JsonConvert.SerializeObject(_additionalExtensions))}");
                 certConfig.X509Config.AdditionalExtensions.AddRange(_additionalExtensions);
             }
 
@@ -206,13 +228,13 @@ namespace Keyfactor.Extensions.CAPlugin.GCPCAS.Client
                 Lifetime = Duration.FromTimeSpan(new TimeSpan(_certificateLifetimeDays, 0, 0, 0)),
                 Config = certConfig
             };
-            _logger.LogTrace($"Serialized theCertificate {JsonConvert.SerializeObject(theCertificate)}");
+            _logger.LogTrace($"Serialized theCertificate {Masked(JsonConvert.SerializeObject(theCertificate))}");
 
             if (!string.IsNullOrWhiteSpace(_certificateTemplate))
             {
                 CertificateTemplateName template = new CertificateTemplateName(projectId, locationId, _certificateTemplate);
                 theCertificate.CertificateTemplate = template.ToString();
-                _logger.LogTrace($"Serialized theCertificate after template {JsonConvert.SerializeObject(theCertificate)}");
+                _logger.LogTrace($"Serialized theCertificate after template {Masked(JsonConvert.SerializeObject(theCertificate))}");
             }
 
             CreateCertificateRequest theRequest = new CreateCertificateRequest
