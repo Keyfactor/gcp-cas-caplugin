@@ -358,6 +358,24 @@ public class GCPCASCAPlugin : CAPluginBase<GCPCASConfig>, IAnyCAPlugin
     /// </summary>
     public override PluginCapabilities Capabilities => base.Capabilities | PluginCapabilities.Renew | PluginCapabilities.Reissue;
 
+    /// <summary>
+    /// Added to the base class's <c>Plugin build:</c> line (logged at the first Initialize and at the start of every
+    /// sync): the BouncyCastle and Keyfactor.PKI builds the sync subject guard parses with, since the guard only matches
+    /// the Gateway when both are the Gateway's own builds. BouncyCastle 2.6.2 keeps assembly version 2.0.0.0, so the
+    /// line's file version is the one to read.
+    /// </summary>
+    protected override IEnumerable<System.Reflection.Assembly> DiagnosticAssemblies => new[]
+    {
+        typeof(Org.BouncyCastle.Asn1.X509.X509Name).Assembly,
+        typeof(Keyfactor.PKI.PKIConstants).Assembly,
+    };
+
+    /// <summary>Which name table the subject guard uses, so a log shows whether a build has the 1.3.6 / #36 fix.</summary>
+    protected override IEnumerable<KeyValuePair<string, string>> DiagnosticFacts(GCPCASConfig config) => new[]
+    {
+        new KeyValuePair<string, string>("SubjectGuard", "BouncyCastle X509Name with Keyfactor.PKI OIDLookup (gateway name table)"),
+    };
+
     /// <summary>The old code applied no rule to a key before the CA was called (the CSR was never parsed), so none is applied now.</summary>
     protected override ToolkitKeyPolicy KeyPolicy => new ToolkitKeyPolicy();
 
