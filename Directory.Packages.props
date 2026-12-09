@@ -1,7 +1,9 @@
 <Project>
 
   <PropertyGroup>
-    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- Central versions apply to this repository's projects only. CI checks Keyfactor's doctool out into ./doctooldotnet and builds it
+         from there; it pins its own package versions, so central management is off for anything under that folder (NU1008 otherwise). -->
+    <ManagePackageVersionsCentrally Condition="!$(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)doctooldotnet', StringComparison.OrdinalIgnoreCase))">true</ManagePackageVersionsCentrally>
     <!-- Every Keyfactor.CAPlugin.Toolkit.* package uses this one version. -->
     <CAPluginToolkitVersion>0.1.0-preview.17</CAPluginToolkitVersion>
   </PropertyGroup>
