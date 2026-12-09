@@ -14,7 +14,7 @@
   <!-- TOC -->
   <a href="#support">
     <b>Support</b>
-  </a> 
+  </a>
   ·
   <a href="#requirements">
     <b>Requirements</b>
@@ -32,7 +32,6 @@
     <b>Related Integrations</b>
   </a>
 </p>
-
 
 The [Google Cloud Platform (GCP) CA Services (CAS)](https://cloud.google.com/security/products/certificate-authority-service) AnyCA Gateway REST plugin extends the capabilities of connected GCP CAS CAs to [Keyfactor Command](https://www.keyfactor.com/products/command/) via the Keyfactor AnyCA Gateway REST. The plugin represents a fully featured AnyCA REST Plugin with the following capabilies:
 
@@ -56,7 +55,7 @@ The [Google Cloud Platform (GCP) CA Services (CAS)](https://cloud.google.com/sec
 The GCP CAS AnyCA Gateway REST plugin is compatible with the Keyfactor AnyCA Gateway REST 24.2 and later.
 
 ## Support
-The GCP CAS AnyCA Gateway REST plugin is supported by Keyfactor for Keyfactor customers. If you have a support issue, please open a support ticket with your Keyfactor representative. If you have a support issue, please open a support ticket via the Keyfactor Support Portal at https://support.keyfactor.com. 
+The GCP CAS AnyCA Gateway REST plugin is supported by Keyfactor for Keyfactor customers. If you have a support issue, please open a support ticket via the Keyfactor Support Portal at https://support.keyfactor.com.
 
 > To report a problem or suggest a new feature, use the **[Issues](../../issues)** tab. If you want to contribute actual bug fixes or proposed enhancements, use the **[Pull requests](../../pulls)** tab.
 
@@ -118,16 +117,16 @@ Both the Keyfactor Command and AnyCA Gateway REST servers must trust the root CA
 
 2. On the server hosting the AnyCA Gateway REST, download and unzip the latest [GCP CAS AnyCA Gateway REST plugin](https://github.com/Keyfactor/gcp-cas-caplugin/releases/latest) from GitHub.
 
-3. Copy the unzipped directory (usually called `net6.0` or `net8.0`) to the Extensions directory:
+3. Copy the unzipped directory (usually called `net8.0` or `net10.0`) to the Extensions directory:
 
 
     ```shell
     Depending on your AnyCA Gateway REST version, copy the unzipped directory to one of the following locations:
-    Program Files\Keyfactor\AnyCA Gateway\AnyGatewayREST\net6.0\Extensions
     Program Files\Keyfactor\AnyCA Gateway\AnyGatewayREST\net8.0\Extensions
+    Program Files\Keyfactor\AnyCA Gateway\AnyGatewayREST\net10.0\Extensions
     ```
 
-    > The directory containing the GCP CAS AnyCA Gateway REST plugin DLLs (`net6.0` or `net8.0`) can be named anything, as long as it is unique within the `Extensions` directory.
+    > The directory containing the GCP CAS AnyCA Gateway REST plugin DLLs (`net8.0` or `net10.0`) can be named anything, as long as it is unique within the `Extensions` directory.
 
 4. Restart the AnyCA Gateway REST service.
 
@@ -140,45 +139,44 @@ Both the Keyfactor Command and AnyCA Gateway REST servers must trust the root CA
     * **Gateway Registration**
 
         The Gateway Registration tab configures the root or issuing CA certificate for the respective CA in GCP CAS. The certificate selected here should be the issuing CA identified in the [Root CA Configuration](#root-ca-configuration) step.
-
+        
         > If you have several CAs in GCP CAS, you must define an individual Certificate Authority for each CA in the AnyCA Gateway REST.
 
     * **CA Connection**
 
         Populate using the configuration fields collected in the [requirements](#requirements) section.
 
-        * **LocationId** - The GCP location ID where the project containing the target GCP CAS CA is located. For example, 'us-central1'. 
-        * **ProjectId** - The GCP project ID where the target GCP CAS CA is located 
-        * **CAPool** - The CA Pool ID in GCP CAS to use for certificate operations. If the CA Pool has resource name `projects/my-project/locations/us-central1/caPools/my-pool`, this field should be set to `my-pool` 
-        * **CAId** - The CA ID of a CA in the same CA Pool as CAPool. For example, to issue certificates from a CA with resource name `projects/my-project/locations/us-central1/caPools/my-pool/certificateAuthorities/my-ca`, this field should be set to `my-ca`. 
-        * **Enabled** - Flag to Enable or Disable gateway functionality. Disabling is primarily used to allow creation of the CA prior to configuration information being available. 
-        * **ServiceAccountKey** - Optional JSON service account key for GCP authentication. When provided, this is used instead of Application Default Credentials (ADC). This is recommended for containerized environments where mounting a credentials file is not practical. Leave empty to use ADC. 
+        * **LocationId** - The GCP location ID where the project containing the target GCP CAS CA is located. For example, 'us-central1'.
+        * **ProjectId** - The GCP project ID where the target GCP CAS CA is located
+        * **CAPool** - The CA Pool ID in GCP CAS to use for certificate operations. If the CA Pool has resource name `projects/my-project/locations/us-central1/caPools/my-pool`, this field should be set to `my-pool`
+        * **CAId** - The CA ID of a CA in the same CA Pool as CAPool. For example, to issue certificates from a CA with resource name `projects/my-project/locations/us-central1/caPools/my-pool/certificateAuthorities/my-ca`, this field should be set to `my-ca`.
+        * **Enabled** - Flag to Enable or Disable gateway functionality. Disabling is primarily used to allow creation of the CA prior to configuration information being available.
+        * **ServiceAccountKey** - Optional JSON service account key for GCP authentication. When provided, this is used instead of Application Default Credentials (ADC). This is recommended for containerized environments where mounting a credentials file is not practical. Leave empty to use ADC. Secret. Accepts the value itself (least preferred).
 
 2. Define [Certificate Profiles](https://software.keyfactor.com/Guides/AnyCAGatewayREST/Content/AnyCAGatewayREST/AddCP-Gateway.htm) and [Certificate Templates](https://software.keyfactor.com/Guides/AnyCAGatewayREST/Content/AnyCAGatewayREST/AddCA-Gateway.htm) for the Certificate Authority as required. One Certificate Profile must be defined per Certificate Template. It's recommended that each Certificate Profile be named after the Product ID.
 
-    The GCP CAS AnyCA Gateway REST plugin downloads all Certificate Templates in the configured GCP Region/Project and interprets them as 'Product IDs' in the Gateway Portal.
+The GCP CAS AnyCA Gateway REST plugin downloads all Certificate Templates in the configured GCP Region/Project and interprets them as 'Product IDs' in the Gateway Portal.
 
 
-    ### Define Certificate Profiles and Templates
-    Certificate Profiles and Templates define how certificates are issued through **Google CAS**.
+### Define Certificate Profiles and Templates
+Certificate Profiles and Templates define how certificates are issued through **Google CAS**.
 
-    - Each **Certificate Profile** corresponds to a **Certificate Template** in Google CAS.
-    - The **AnyCA Gateway REST plugin** fetches all available **Google CAS Certificate Templates** and maps them as **Product IDs** in **Keyfactor Gateway**.
+- Each **Certificate Profile** corresponds to a **Certificate Template** in Google CAS.
+- The **AnyCA Gateway REST plugin** fetches all available **Google CAS Certificate Templates** and maps them as **Product IDs** in **Keyfactor Gateway**.
 
-    #### **Example Mapping of Google CAS Templates to Keyfactor Product IDs**
+#### **Example Mapping of Google CAS Templates to Keyfactor Product IDs**
 
-    | Google CAS Certificate Template | Keyfactor Product ID | Usage |
-    |---------------------------------|----------------------|-------|
-    | `ServerCertificate` | `ServerCertificate` | Server authentication |
-    | `ClientAuth` | `ClientAuth` | Client authentication |
-    | `ClientAuthCert` | `ClientAuthCert` | Custom client authentication |
-    | `CSROnly` | `CSROnly` | CSR-based issuance |
-    | **None (No Template Used)** | `Default` | Uses CA-level settings |
+| Google CAS Certificate Template | Keyfactor Product ID | Usage |
+|---------------------------------|----------------------|-------|
+| `ServerCertificate` | `ServerCertificate` | Server authentication |
+| `ClientAuth` | `ClientAuth` | Client authentication |
+| `ClientAuthCert` | `ClientAuthCert` | Custom client authentication |
+| `CSROnly` | `CSROnly` | CSR-based issuance |
+| **None (No Template Used)** | `Default` | Uses CA-level settings |
 
-    > **Note:** If `Default` is selected, **Google CAS will issue certificates based on CA settings rather than a specific template**.
+> **Note:** If `Default` is selected, **Google CAS will issue certificates based on CA settings rather than a specific template**.
 
 3. Follow the [official Keyfactor documentation](https://software.keyfactor.com/Guides/AnyCAGatewayREST/Content/AnyCAGatewayREST/AddCA-Keyfactor.htm) to add each defined Certificate Authority to Keyfactor Command and import the newly defined Certificate Templates.
-
 
 ## Google Certificate Authority Service (CAS) Setup for Keyfactor Integration
 
@@ -607,7 +605,6 @@ This test ensures that certificates can be revoked from **Keyfactor Command**, u
 6. Log in to **Google Private CA** and ensure the certificate is revoked with the selected reason.
 
 ### **Test Status:** ✅ **Pass**
-
 
 ## License
 
