@@ -508,7 +508,7 @@ public class GCPCASClient : IGCPCASClient
     /// (e.g. a CN ending in a dangling <c>\</c>, as GCP CAS will issue but RFC 4514 forbids) that call throws
     /// "badly formatted directory string", the search page 500s, and Command's sync aborts. This plugin pins
     /// the <em>same</em> BouncyCastle build the gateway uses (see the BouncyCastle.Cryptography reference in
-    /// GCPCAS.csproj), so running the identical parse here throws on exactly the subjects the gateway rejects
+    /// GCPCAS.csproj) and the gateway's own name table (Keyfactor.PKI <c>OIDLookup</c>), so running the identical first parse here throws on the subjects the gateway rejects
     /// and accepts everything it accepts - no heuristic and no guesswork about .NET's escaping. The 1.3.3
     /// guard shipped against an older, lenient BouncyCastle whose parse never threw on these shapes, which is
     /// why they were admitted.
@@ -537,11 +537,19 @@ public class GCPCASClient : IGCPCASClient
     }
 
     /// <summary>
-    /// Returns whether a subject string as produced by <see cref="X509Certificate2.Subject"/> can be parsed by
-    /// the BouncyCastle <c>X509Name</c> constructor the AnyCA Gateway uses on its search response. Because the
-    /// plugin pins the same BouncyCastle build as the gateway, this is a faithful reproduction of the
-    /// gateway's accept/reject decision rather than an approximation. See <see cref="GatewayCanParseSubject"/>.
+    /// Returns whether a subject string as produced by <see cref="X509Certificate2.Subject"/> survives the first
+    /// BouncyCastle parse the AnyCA Gateway performs on its search response. The gateway parses the subject with
+    /// <c>new X509Name(true, PKIConstants.X509.OIDLookup, subject)</c>; this method runs that same call, with the
+    /// same name table (Keyfactor.PKI's <c>OIDLookup</c>) on the same BouncyCastle build, so it accepts and rejects
+    /// the same subjects at that step. Using the gateway's table matters: .NET writes state as <c>S=</c> (and
+    /// given name as <c>G=</c>), which BouncyCastle's own default table rejects with "Unknown object id - S" but
+    /// the gateway's table accepts. See <see cref="GatewayCanParseSubject"/>.
     /// </summary>
+    /// <remarks>
+    /// The gateway then re-serializes the parsed name and parses it a second time with an EJBCA-specific table that
+    /// this plugin cannot reference. Subjects that survive the first parse but fail that second parse are not
+    /// detected here.
+    /// </remarks>
     /// <param name="dotNetSubject">The subject string in .NET's RFC 4514 form.</param>
     /// <param name="failureReason">The parse exception message when parsing fails; otherwise <see langword="null"/>.</param>
     /// <returns><see langword="true"/> if the subject parses; otherwise <see langword="false"/>.</returns>
@@ -550,7 +558,7 @@ public class GCPCASClient : IGCPCASClient
         failureReason = null;
         try
         {
-            _ = new Org.BouncyCastle.Asn1.X509.X509Name(true, dotNetSubject);
+            _ = new Org.BouncyCastle.Asn1.X509.X509Name(true, Keyfactor.PKI.PKIConstants.X509.OIDLookup, dotNetSubject);
             return true;
         }
         catch (Exception ex)

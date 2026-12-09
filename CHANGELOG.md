@@ -30,6 +30,7 @@
     - Every revocation writes audit log lines: `AUDIT revoke target=<id> outcome=Attempted ...`, then `Succeeded`, `Refused` or `Failed`.
     - Synchronization reads ahead at most 256 records, so a slow Gateway slows the listing down. A run stops if a quarter of at least 50 records cannot be handed to the Gateway.
     - A synchronization that is cancelled before it starts makes no call to GCP.
+    - Fixed the sync subject guard wrongly skipping valid certificates whose subject has a state (`S=`) or given name (`G=`). It parsed with BouncyCastle's default name table, which rejects those with `Unknown object id - S`; it now parses with the Gateway's own table (Keyfactor.PKI `OIDLookup`), as 1.3.6 does.
   - Logging
     - Each operation logs a start and end line at Information with its duration and a correlation id (for example `[enroll:<n>] begin`), its steps at Debug, and a failure at Error with the step that failed. The former Trace flow diagram, `Entered`/`Leaving` lines and several operation-specific messages are gone or reworded; log searches for the old wording need updating.
     - The configuration is logged in one line with `ServiceAccountKey` masked. The key is also masked in every later log line.
